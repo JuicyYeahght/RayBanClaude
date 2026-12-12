@@ -127,7 +127,7 @@ struct ContentView: View {
     /// The transcript gets shorter while a follow-up question is open, so the card and the camera image both fit
     private var transcriptMaxHeight: CGFloat {
         let hasPrompt = viewModel.phoneActions.confirmation != nil || viewModel.pendingPermission != nil
-        if hasPrompt { return 128 }
+        if hasPrompt { return 208 }
         return DemoMode.isActive ? 260 : 300
     }
 

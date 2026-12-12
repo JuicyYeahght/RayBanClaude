@@ -314,11 +314,13 @@ private enum BackdropPainter {
 
     private enum Ultron {
         static let panelSpacing: CGFloat = 48
-        static let panelOpacity = 0.035
+        static let panelOpacity = 0.06
         static let scanPeriod = 9.0
-        static let bandHeight: CGFloat = 180
-        static let bandOpacity = 0.08
-        static let coreOpacity = 0.12
+        static let bandHeight: CGFloat = 240
+        static let bandOpacity = 0.22
+        static let coreOpacity = 0.55
+        /// Start offset so the frozen frame (time 0) shows the visor mid-screen, not hidden under the header
+        static let startOffset = 0.3
         static let vignetteOpacity = 0.45
     }
 
@@ -339,7 +341,7 @@ private enum BackdropPainter {
         context.stroke(seams, with: .color(metal.opacity(Ultron.panelOpacity)), lineWidth: 0.5)
 
         // Ping-pong position 0...1...0
-        let p = phase(time, period: Ultron.scanPeriod)
+        let p = phase(time + Ultron.scanPeriod * Ultron.startOffset, period: Ultron.scanPeriod)
         let position = CGFloat(p < 0.5 ? p * 2 : 2 - p * 2)
         let band = Ultron.bandHeight
         let centerY = position * size.height
@@ -355,7 +357,7 @@ private enum BackdropPainter {
         var core = Path()
         core.move(to: CGPoint(x: 0, y: centerY))
         core.addLine(to: CGPoint(x: size.width, y: centerY))
-        context.stroke(core, with: .color(glow.opacity(Ultron.coreOpacity)), lineWidth: 1)
+        context.stroke(core, with: .color(glow.opacity(Ultron.coreOpacity)), lineWidth: 1.5)
 
         drawVignette(opacity: Ultron.vignetteOpacity, context: &context, size: size)
     }
