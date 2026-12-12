@@ -94,6 +94,15 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private(set) var photoReport: String?
     /// Which path `takePhoto()` took last time (glasses photo or video-frame fallback, and why)
     private var lastPhotoPath = "none"
+    /// Step-by-step log of session/camera events during one `capturePhoto()` – goes into `photoReport`
+    private var captureTrace: [String] = []
+    private var captureTraceStart = Date()
+    private let maxTraceEntries = 30
+
+    private func trace(_ event: String) {
+        guard captureTrace.count < maxTraceEntries else { return }
+        captureTrace.append(String(format: "%.1f", Date().timeIntervalSince(captureTraceStart)) + "s " + event)
+    }
 
     // MARK: Session and gesture state
 
@@ -266,13 +275,17 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         let started = Date()
         let wasRunning = isRunning
         photoReport = nil
+        captureTrace = []
+        captureTraceStart = started
+        trace("start: session=\(deviceSession.map { "\($0.state)" } ?? "none") camera=\(camera == nil ? "none" : "yes") status=\(connectionStatus.label)")
         guard isArmed else {
             photoReport = "[photo report: glasses not armed]"
             return nil
         }
         if !isRunning {
             guard await bringUpCamera() else {
-                photoReport = "[photo report: camera did not start, status=\(connectionStatus.label)]"
+                photoReport = "[photo report: build=trace-3 camera did not start, status=\(connectionStatus.label)"
+                    + " trace: \(captureTrace.joined(separator: " | "))]"
                 scheduleIdleStop()
                 return nil
             }
@@ -292,8 +305,9 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         scheduleIdleStop()
         let brightness = photo.flatMap(Self.averageLuminance).map(String.init) ?? "n/a"
         let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
-        photoReport = "[photo report: build=dark-fix-2 warm=\(wasRunning) paths=\(paths.joined(separator: ","))"
-            + " retries=\(attempt) brightness=\(brightness)/255 bytes=\(photo?.count ?? 0) time=\(elapsed)s]"
+        photoReport = "[photo report: build=trace-3 warm=\(wasRunning) paths=\(paths.joined(separator: ","))"
+            + " retries=\(attempt) brightness=\(brightness)/255 bytes=\(photo?.count ?? 0) time=\(elapsed)s"
+            + " trace: \(captureTrace.joined(separator: " | "))]"
         return photo
     }
 
@@ -326,6 +340,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// (Meta issue #260), the whole session is rebuilt once (with at least a 2 s pause).
     private func bringUpCamera() async -> Bool {
         let reused = sessionHadCamera && deviceSession != nil
+        trace("bringUp: reused=\(reused) startTask=\(startTask == nil ? "none" : "running")")
         prepareCapture()
         idleStopTask?.cancel() // don't switch off during startup
         if await waitForStreaming(timeout: reused ? cameraRestartTimeout : streamReadyTimeout) { return true }
@@ -345,11 +360,18 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             if isRunning { return true }
             // Startup is done, but without a camera or with an error → stop waiting
             if startTask == nil {
-                if camera == nil { return false }
-                if case .error = connectionStatus { return false }
+                if camera == nil {
+                    trace("wait: startup done without camera")
+                    return false
+                }
+                if case .error = connectionStatus {
+                    trace("wait: error status")
+                    return false
+                }
             }
             try? await Task.sleep(nanoseconds: pollInterval)
         }
+        if !isRunning { trace("wait: timed out after \(Int(timeout))s") }
         return isRunning
     }
 
@@ -537,20 +559,28 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         connectionStatus = .connecting
 
         // 1.–2. Registration, permission and session (usually already running for gestures)
-        guard let session = await startedSession(), !Task.isCancelled, camera == nil else { return }
+        let started = await startedSession()
+        trace(started == nil ? "no session (status=\(connectionStatus.label))" : "session started")
+        guard let session = started, !Task.isCancelled, camera == nil else {
+            if started != nil { trace("aborted: cancelled=\(Task.isCancelled) camera=\(camera == nil ? "none" : "exists")") }
+            return
+        }
 
         // 3. Camera + stream – a stopped camera is invalid, so add it anew for every photo
         let cam: Camera
         do {
             guard let created = try session.addCamera(config: streamConfig) else {
+                trace("addCamera returned nil")
                 failCamera("Glasses camera not available")
                 return
             }
             cam = created
         } catch {
+            trace("addCamera error: \(describe(error))")
             failCamera(describe(error))
             return
         }
+        trace("camera added")
         camera = cam
         sessionHadCamera = true
         subscribe(to: cam)
@@ -561,7 +591,11 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             try? await Task.sleep(nanoseconds: hfpSettleDelay)
             audioSettled = true
         }
-        guard !Task.isCancelled, camera === cam else { return }
+        guard !Task.isCancelled, camera === cam else {
+            trace("aborted before stream start: cancelled=\(Task.isCancelled)")
+            return
+        }
+        trace("stream.start()")
         cam.stream.start()
     }
 
@@ -604,6 +638,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     }
 
     private func handle(state: StreamState) {
+        trace("stream \(state)")
         switch state {
         case .streaming:
             isRunning = true
@@ -629,10 +664,12 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     private func handle(error: StreamError) {
         if error == .photoCaptureFailed {
+            trace("photo capture failed")
             resolvePhoto(nil)
             return // Stream keeps running
         }
         let message = describe(error)
+        trace("stream error: \(message)")
         print("[Glasses] Error: \(message)")
         failCamera(message)
     }
@@ -687,6 +724,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     /// Tear everything down, top to bottom: inputs → camera → session
     private func teardown(status: FrameSourceStatus) {
+        trace("teardown -> \(status.label)")
         if deviceSession != nil { lastTeardown = Date() }
         inputsAttachTask?.cancel()
         inputsAttachTask = nil
@@ -735,6 +773,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     private func handle(sessionState state: DeviceSessionState, of session: DeviceSession) {
         guard deviceSession === session else { return } // old session
+        trace("session \(state)")
         switch state {
         case .paused:
             sessionPaused = true
