@@ -1,8 +1,8 @@
 /**
- * Network helpers: find the LAN address for the phone and detect local requests.
+ * Network helpers: find the Tailscale address for the phone and detect local requests.
  */
 
-import { networkInterfaces } from 'os'
+import { networkInterfaces, platform } from 'os'
 import { HTTP_DEFAULT_PORT } from './constants.ts'
 import {
   CGNAT_100, LAN_10, LAN_172, LAN_192, LINK_LOCAL, PORT_SUFFIX, TAILSCALE_IFACE, VIRTUAL_IFACE, WIFI_IFACE,
@@ -38,13 +38,27 @@ export function listLanIps(): readonly LanIp[] {
     .sort((a, b) => a.rank - b.rank)
 }
 
+const WINDOWS = 'win32'
+/**
+ * On Windows the Tailscale adapter is always named "Tailscale", so there the unnamed 100.64/10 fallback is
+ * skipped: hotel Wi-Fi, hotspots and some ISPs hand out CGNAT addresses (100.64/10) too, and the server now
+ * BINDS to this address – binding to such a Wi-Fi address would expose it on that network.
+ * Other systems keep the fallback (macOS names the interface "utunN", not "Tailscale").
+ */
+const REQUIRE_ADAPTER_NAME = platform() === WINDOWS
+
 /**
  * Tailscale address of this PC (100.64.0.0/10), if Tailscale is running. Through it
- * the iPhone can reach the PC on the go too – encrypted, without port forwarding.
+ * the iPhone can reach the PC – encrypted, without port forwarding. Tailscale-only: this is the
+ * only non-loopback address the server listens on and the only one in the pairing QR code.
  */
-export function findTailscaleIp(ips: readonly LanIp[] = listLanIps()): string | undefined {
+export function findTailscaleIp(
+  ips: readonly LanIp[] = listLanIps(),
+  requireAdapterName: boolean = REQUIRE_ADAPTER_NAME,
+): string | undefined {
   const byName = ips.find(ip => TAILSCALE_IFACE.test(ip.iface) && CGNAT_100.test(ip.address))
-  return (byName ?? ips.find(ip => CGNAT_100.test(ip.address)))?.address
+  if (byName || requireAdapterName) return byName?.address
+  return ips.find(ip => CGNAT_100.test(ip.address))?.address
 }
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])

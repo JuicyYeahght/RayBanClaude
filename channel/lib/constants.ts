@@ -17,7 +17,11 @@ export const DEFAULT_PORT = 18790
 export const MIN_PORT = 1024
 export const MAX_PORT = 65535
 export const HTTP_DEFAULT_PORT = 80
-export const LISTEN_HOST = '0.0.0.0' // LAN access from the phone
+/**
+ * Tailscale-only: the server never binds 0.0.0.0 (that would expose the plain-http token endpoint on every
+ * Wi-Fi the PC joins). It listens on loopback (dashboard, local tools) plus the detected Tailscale IP (phone).
+ */
+export const LOOPBACK_HOST = '127.0.0.1'
 
 // ── Limits ─────────────────────────────────────────────────────────────
 export const MAX_TEXT_CHARS = 8000            // user message
@@ -105,6 +109,7 @@ export const HTTP_UNSUPPORTED_MEDIA = 415
 export const HTTP_TOO_MANY_REQUESTS = 429
 export const HTTP_INTERNAL_ERROR = 500
 export const HTTP_NOT_IMPLEMENTED = 501
+export const HTTP_SERVICE_UNAVAILABLE = 503
 
 /** WebSocket readyState "open" (see WHATWG specification). */
 export const WS_OPEN = 1

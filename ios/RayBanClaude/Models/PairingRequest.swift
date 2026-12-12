@@ -3,8 +3,8 @@ import Foundation
 /// Pairing data from the QR code in the PC dashboard:
 /// `raybanclaude://pair?host=192.168.1.20&port=18790&token=…&remote=100.101.102.103`
 ///
-/// `remote` (optional) is the PC's Tailscale address – through it the app reaches
-/// the PC while you are away too, so it keeps using the Claude subscription instead of an API key.
+/// `remote` (optional) is the PC's Tailscale address. The app is Tailscale-only: `host` ends up as the
+/// Tailscale address (taken from `remote` if `host` is a LAN address) and `remote` is always nil after parsing.
 ///
 /// Always confirmed before it is applied – otherwise a foreign QR code could silently
 /// redirect the app to a foreign server (and send camera images there).
@@ -12,7 +12,7 @@ struct PairingRequest: Identifiable, Equatable {
     let host: String
     let port: Int
     let token: String
-    /// Address for when you are away (Tailscale), if the PC has one
+    /// Kept for source compatibility (SessionViewModel reads it); always nil – the Tailscale address is in `host`
     let remote: String?
 
     var id: String { "\(host):\(port)" }
@@ -32,11 +32,19 @@ struct PairingRequest: Identifiable, Equatable {
               let token = value("token"), Self.isValidToken(token) else {
             return nil
         }
-        self.host = host
+        let remote = value("remote").flatMap { Self.isValidHost($0) && $0 != host ? $0 : nil }
+        // Tailscale-only: if the QR code carries a LAN `host` plus a Tailscale `remote` (older dashboards),
+        // keep only the Tailscale address. The LAN address is dropped and never stored.
+        // A code without any Tailscale address is still accepted here – ClaudeBridge then refuses to
+        // connect with a clear "Tailscale only" message (more helpful than "invalid pairing code").
+        if !ClaudeConfig.isTailscaleHost(host), let remote, ClaudeConfig.isTailscaleHost(remote) {
+            self.host = remote
+        } else {
+            self.host = host
+        }
         self.port = port
         self.token = token
-        let remote = value("remote")
-        self.remote = remote.flatMap { Self.isValidHost($0) && $0 != host ? $0 : nil }
+        self.remote = nil // only one address (Tailscale) is used now
     }
 
     /// IPv4 address or simple hostname (e.g. "my-pc.local")

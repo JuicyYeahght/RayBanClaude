@@ -54,7 +54,20 @@ final class SessionViewModel: ObservableObject {
     /// Pairing from QR code – waiting for confirmation
     @Published var pendingPairing: PairingRequest?
     /// Tool approval from Claude Code – waiting for Allow/Deny
-    @Published private(set) var pendingPermission: PermissionRequest?
+    @Published private(set) var pendingPermission: PermissionRequest? {
+        didSet {
+            // Whenever the open request is answered, resolved elsewhere or replaced,
+            // the auto-deny timer of the old request must not fire anymore.
+            if pendingPermission?.id != oldValue?.id {
+                permissionTimer?.cancel()
+                permissionTimer = nil
+            }
+        }
+    }
+    /// Auto-deny timer for the open tool approval (see `permissionAnswerTimeout`)
+    private var permissionTimer: Task<Void, Never>?
+    /// Without a spoken/tapped answer, a tool approval is denied after this time (20 s)
+    private let permissionAnswerTimeout: UInt64 = 20_000_000_000
 
     @Published var codeToast: DetectedCode?
 
@@ -563,9 +576,10 @@ final class SessionViewModel: ObservableObject {
     }
 
     private func handleUserSpeech(_ text: String) async {
-        // Open approval or follow-up question? Then "yes"/"no" is the answer to it.
-        if let request = pendingPermission, let allow = Self.interpretYesNo(text) {
-            await answerPermission(request, allow: allow)
+        // Open tool approval? Then EVERY utterance is the answer to it: only the code word
+        // "greenlight" approves, anything else denies (the microphone also hears the world).
+        if let request = pendingPermission {
+            await answerPermission(request, allow: Self.isGreenlight(text))
             goIdle()
             return
         }
@@ -862,15 +876,45 @@ final class SessionViewModel: ObservableObject {
     // MARK: - Approvals (permission relay)
 
     private func handlePermissionRequest(_ request: PermissionRequest) {
+        // Setting a new request cancels the timer of a previous one (didSet), so arm the new timer afterwards
         pendingPermission = request
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        // Hands-free: read the question aloud, then answer with "yes"/"no"
-        let question = "Claude wants to run \(request.toolName). \(request.description). Allow?"
-        speak(question, audioPath: nil)
+        // Hands-free: read back the concrete action, then only the code word approves
+        speak(Self.permissionPrompt(for: request), audioPath: nil)
+        // No answer within 20 s → deny automatically
+        let timeout = permissionAnswerTimeout
+        // A re-sent request with the SAME id does not trigger didSet's cancel – stop the old timer
+        // explicitly so two timers can never run for one request
+        permissionTimer?.cancel()
+        permissionTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: timeout)
+            guard !Task.isCancelled, let self else { return }
+            await self.timeOutPermission(request)
+        }
     }
 
+    /// Answer from voice or from the card in the UI. Only the request that is still open is
+    /// answered – a late or duplicate answer (or one after the timeout) is ignored.
     func answerPermission(_ request: PermissionRequest, allow: Bool) async {
+        guard pendingPermission?.id == request.id else { return }
+        pendingPermission = nil // also cancels the auto-deny timer (didSet)
+        Self.logPermissionDecision(request, decision: allow ? "approve" : "deny")
+        await sendPermissionDecision(request, allow: allow)
+    }
+
+    /// Auto-deny after `permissionAnswerTimeout` without an answer
+    private func timeOutPermission(_ request: PermissionRequest) async {
+        guard pendingPermission?.id == request.id else { return }
+        // Drop the reference first so the didSet below does not cancel this very task
+        // (a cancelled task could make the network send of the denial fail)
+        permissionTimer = nil
         pendingPermission = nil
+        Self.logPermissionDecision(request, decision: "timeout (deny)")
+        await sendPermissionDecision(request, allow: false)
+        speak("No answer. Denied.", audioPath: nil)
+    }
+
+    private func sendPermissionDecision(_ request: PermissionRequest, allow: Bool) async {
         do {
             try await bridge.sendPermission(requestId: request.id, allow: allow)
             transcript.append(TranscriptMessage(role: .system, text: allow ? "✅ \(request.toolName) allowed" : "⛔ \(request.toolName) denied"))
@@ -879,6 +923,40 @@ final class SessionViewModel: ObservableObject {
         }
     }
 
+    /// Spoken approval prompt: tool name + the details the request already carries, then the code word
+    static func permissionPrompt(for request: PermissionRequest) -> String {
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))
+        var prompt = "Claude wants to use \(request.toolName)"
+        let description = request.description.trimmingCharacters(in: trimSet)
+        if !description.isEmpty { prompt += ": \(description)" }
+        let preview = request.inputPreview.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preview.isEmpty {
+            // Keep the read-back short enough to listen to; the full preview is on the card
+            let maxSpokenPreview = 160
+            let spoken = preview.count > maxSpokenPreview ? String(preview.prefix(maxSpokenPreview)) + "…" : preview
+            prompt += ". Details: \(spoken)"
+        }
+        return prompt + ". Say greenlight to approve."
+    }
+
+    /// Approves ONLY if the whole utterance is the code word "greenlight"
+    /// (also "green light", since speech recognition may split it). Case and punctuation are ignored.
+    /// Anything else – including sentences that merely contain the word – counts as deny.
+    static func isGreenlight(_ text: String) -> Bool {
+        let words = text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        return words == ["greenlight"] || words == ["green", "light"]
+    }
+
+    /// Simple decision log with an ISO timestamp (a fuller audit log comes later)
+    private static func logPermissionDecision(_ request: PermissionRequest, decision: String) {
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        print("[Approval] \(timestamp) \(decision): \(request.toolName) (request \(request.id))")
+    }
+
+    // The yes/no word lists below are NOT used for tool approvals anymore (those need "greenlight").
+    // They are still used for the single-option phone action confirmation (call/message/navigation).
     private static let yesWords = ["ja", "jawohl", "jo", "erlauben", "erlaube", "okay", "ok", "klar", "mach", "yes", "gerne", "anrufen", "senden", "los", "yeah", "yep", "sure", "allow", "approve", "go", "call", "send", "please", "sí", "si", "dale", "claro", "listo", "permitir", "permito", "aprobar", "llamar", "enviar", "manda", "mandá", "vale", "adelante", "bueno"]
     private static let noWords = ["nein", "nö", "ne", "nicht", "ablehnen", "lehne", "stopp", "stop", "no", "abbrechen", "nope", "deny", "reject", "cancel", "never", "nop", "nunca", "cancelar", "cancela", "cancelá", "rechazar", "rechaza", "detente", "basta"]
 

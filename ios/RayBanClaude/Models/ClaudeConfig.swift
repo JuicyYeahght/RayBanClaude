@@ -85,10 +85,50 @@ struct ClaudeConfig: Codable, Equatable {
 
     var isConfigured: Bool { baseURL != nil && !channelToken.isEmpty }
 
+    // MARK: - Tailscale-only
+    //
+    // The link iPhone <-> PC is plain http/ws with a bearer token. On a foreign Wi-Fi (hotel, café)
+    // that token would travel in clear text, so the app only ever talks to the PC through Tailscale
+    // (WireGuard-encrypted). LAN addresses are never used for requests any more.
+
+    /// Is this a Tailscale address? IPv4 in 100.64.0.0/10 (100.64.x.x – 100.127.x.x) or a MagicDNS name (*.ts.net).
+    static func isTailscaleHost(_ host: String) -> Bool {
+        let name = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let magicDNSSuffix = ".ts.net"
+        if name.hasSuffix(magicDNSSuffix) { return name.count > magicDNSSuffix.count }
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        var octets: [Int] = []
+        for part in parts {
+            guard (1...3).contains(part.count),
+                  part.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let value = Int(part), value <= 255 else { return false }
+            octets.append(value)
+        }
+        return octets[0] == 100 && (64...127).contains(octets[1])
+    }
+
+    /// The only address the app connects to: the configured PC address if it is a Tailscale address,
+    /// otherwise the stored "away" address (older pairings stored LAN in `gatewayHost`, Tailscale in `remoteHost`).
+    /// nil → no Tailscale address configured → the app refuses to connect.
+    var tailscaleHost: String? {
+        let primary = gatewayHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.isTailscaleHost(primary) { return primary }
+        let remote = remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.isTailscaleHost(remote) { return remote }
+        return nil
+    }
+
+    /// Any PC address entered at all (Tailscale or not) – to tell "not paired" apart from "not Tailscale".
+    var hasAnyHost: Bool {
+        !gatewayHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     // MARK: - URLs (never force-unwrapped – invalid input must not crash)
 
-    private func url(scheme: String, path: String) -> URL? {
-        let host = gatewayHost.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func url(scheme: String, path: String, host rawHost: String) -> URL? {
+        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty, (1...65535).contains(gatewayPort) else { return nil }
         var comps = URLComponents()
         comps.scheme = scheme
@@ -98,7 +138,16 @@ struct ClaudeConfig: Codable, Equatable {
         return comps.url
     }
 
-    var baseURL: URL? { url(scheme: "http", path: "") }
+    /// Request URLs: built ONLY for the Tailscale address – nil otherwise, so the token is never sent over a LAN.
+    private func url(scheme: String, path: String) -> URL? {
+        guard let host = tailscaleHost else { return nil }
+        return url(scheme: scheme, path: path, host: host)
+    }
+
+    /// Only used as an "is a PC address configured?" check (SessionViewModel/ContentView) – never for requests.
+    /// Deliberately not limited to Tailscale: a non-Tailscale address still reaches ClaudeBridge.connect(),
+    /// which then refuses it with a clear message instead of a misleading "Not paired yet".
+    var baseURL: URL? { url(scheme: "http", path: "", host: gatewayHost) ?? url(scheme: "http", path: "", host: remoteHost) }
     var wsURL: URL? { url(scheme: "ws", path: "/ws") }
     var chatURL: URL? { url(scheme: "http", path: "/chat") }
     var healthURL: URL? { url(scheme: "http", path: "/health") }
@@ -113,7 +162,7 @@ struct ClaudeConfig: Codable, Equatable {
         return url(scheme: "http", path: path)
     }
 
-    /// The same settings, but with a different PC address (Wi-Fi or Tailscale)
+    /// The same settings, but with a different PC address (request URLs still only accept a Tailscale address)
     func using(host: String) -> ClaudeConfig {
         guard !host.isEmpty else { return self }
         var copy = self

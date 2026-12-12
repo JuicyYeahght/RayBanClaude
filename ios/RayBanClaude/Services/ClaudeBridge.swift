@@ -5,8 +5,9 @@ import Network
 /// - Channel mode: WebSocket to the Claude Code session (all MCP tools and skills, free with a subscription)
 /// - Gateway mode: REST to the standalone gateway server (Anthropic API key)
 ///
-/// The PC can have two addresses: the one on the home Wi-Fi and – for on the go – its Tailscale address.
-/// The app tries them in order (without Wi-Fi, only Tailscale) and sticks with the one that responds.
+/// Tailscale-only: the app connects ONLY to the PC's Tailscale address (100.64.0.0/10 or *.ts.net).
+/// The token travels as plain http/ws, so it must never go over a foreign (hotel/café) Wi-Fi – Tailscale
+/// encrypts it end to end. A non-Tailscale address is refused with a clear message (see `missingHostError`).
 @MainActor
 final class ClaudeBridge: NSObject, ObservableObject {
     enum ConnectionState: Equatable {
@@ -17,7 +18,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
     }
 
     @Published private(set) var state: ConnectionState = .disconnected
-    /// Connected via the on-the-go address (Tailscale) instead of the home Wi-Fi
+    /// Connected via Tailscale – with Tailscale-only this is true whenever the app is connected
     @Published private(set) var isRemote = false
     var isConnected: Bool { state == .connected }
 
@@ -62,7 +63,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
     private var activeHost = ""
     /// Addresses of the current round not yet tried
     private var hostQueue: [String] = []
-    /// Does the iPhone currently have Wi-Fi (or a cable)? Without Wi-Fi the PC at home is only reachable via Tailscale.
+    /// Does the iPhone currently have Wi-Fi (or a cable)? Only used to notice network changes (Wi-Fi <-> mobile data) and reconnect.
     private var onLocalNetwork = true
     private var networkReachable = true
     private let pathMonitor = NWPathMonitor()
@@ -82,12 +83,16 @@ final class ClaudeBridge: NSObject, ObservableObject {
     /// Settings with the address currently in use
     private var activeConfig: ClaudeConfig { config.using(host: activeHost) }
 
-    /// Order of addresses: at home Wi-Fi first, then Tailscale; on mobile data only Tailscale.
+    /// Tailscale-only: the single address the app may connect to (no LAN-first list any more,
+    /// so the token is never sent to the stored home IP on whatever Wi-Fi the iPhone is on).
+    /// Empty → no Tailscale address configured → refuse to connect.
     private var candidateHosts: [String] {
-        let lan = config.gatewayHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        let remote = config.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard config.hasRemoteHost else { return [lan] }
-        return onLocalNetwork ? [lan, remote] : [remote]
+        config.tailscaleHost.map { [$0] } ?? []
+    }
+
+    /// Why there is nothing to connect to: not paired at all, or paired with a non-Tailscale address.
+    private var missingHostError: BridgeError {
+        config.hasAnyHost ? .notTailscale : .notConfigured
     }
 
     /// Network changed (Wi-Fi ↔ mobile data, Tailscale on): retry a connection that was given up.
@@ -96,14 +101,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
         onLocalNetwork = local
         networkReachable = reachable
         guard changed, reachable, !isManualDisconnect, authFailure == nil, config.connectionMode.usesPC else { return }
-        // Wi-Fi gone but still connected via the home address → the connection is dead: go straight to Tailscale
-        if state == .connected, !isRemote, !local, config.hasRemoteHost, config.connectionMode == .channel {
-            closeSocket()
-            hostQueue.removeAll()
-            state = .connecting
-            openWebSocket()
-            return
-        }
+        // (The former "Wi-Fi gone → switch from the home address to Tailscale" step is gone: the app is
+        // always on Tailscale now; a dead tunnel is caught by the ping timer.)
         guard case .failed = state else { return }
         reconnectAttempts = 0
         reconnectWork?.cancel()
@@ -147,8 +146,15 @@ final class ClaudeBridge: NSObject, ObservableObject {
     }
 
     private func openWebSocket() {
-        // New round: all addresses in the current order
+        // New round: the Tailscale address (the only candidate)
         if hostQueue.isEmpty { hostQueue = candidateHosts }
+        // No Tailscale address → refuse instead of falling back to a LAN address (and never crash on removeFirst)
+        guard !hostQueue.isEmpty else {
+            closeSocket()
+            isRemote = false
+            state = .failed(missingHostError.localizedDescription)
+            return
+        }
         activeHost = hostQueue.removeFirst()
         guard let wsURL = activeConfig.wsURL else {
             state = .failed("PC address missing – scan the QR code in the dashboard")
@@ -186,12 +192,12 @@ final class ClaudeBridge: NSObject, ObservableObject {
 
     private func connectGateway() async {
         state = .connecting
-        var lastError: Error = BridgeError.notConfigured
+        var lastError: Error = missingHostError // stays if there is no Tailscale address to try
         for host in candidateHosts {
             activeHost = host
             do {
                 try await checkAuthorized()
-                isRemote = host != config.gatewayHost
+                isRemote = true // the only candidate is the Tailscale address
                 state = .connected
                 onConnected?()
                 return
@@ -234,7 +240,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
         switch type {
         case "status":
             if json["status"] as? String == "connected" {
-                isRemote = activeHost != config.gatewayHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                isRemote = true // Tailscale-only: connected means connected via Tailscale
                 hostQueue.removeAll()
                 state = .connected
                 reconnectAttempts = 0
@@ -318,10 +324,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
     }
 
     private var unreachableMessage: String {
-        if config.hasRemoteHost { return "PC not reachable – is it running, and is Tailscale on on the iPhone?" }
-        return onLocalNetwork
-            ? "PC not reachable – is Claude Code running with the channel?"
-            : "On the go without Tailscale the PC is not reachable – see Settings"
+        "PC not reachable via Tailscale – is Claude Code running with the channel, and is Tailscale on on both the PC and the iPhone?"
     }
 
     /// Exponential backoff; the counter used to be reset on every attempt
@@ -488,7 +491,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
 
     /// Checks reachability AND token (the public /health endpoint alone is not enough for that).
     func checkAuthorized() async throws {
-        guard let url = activeConfig.authCheckURL else { throw BridgeError.notConfigured }
+        // authCheckURL is nil unless a Tailscale address is configured (see ClaudeConfig.tailscaleHost)
+        guard let url = activeConfig.authCheckURL else { throw missingHostError }
         var request = authorizedRequest(url)
         request.timeoutInterval = 8
         let (_, response) = try await URLSession.shared.data(for: request)
@@ -525,12 +529,16 @@ extension ClaudeBridge: URLSessionWebSocketDelegate {
 enum BridgeError: LocalizedError {
     case notConnected
     case notConfigured
+    /// A PC address is set, but it is not a Tailscale address – refused so the token never crosses a LAN
+    case notTailscale
     case http(Int)
 
     var errorDescription: String? {
         switch self {
         case .notConnected: return "Not connected to the PC"
         case .notConfigured: return "PC address missing – scan the QR code in the dashboard"
+        case .notTailscale:
+            return "Tailscale only: the PC address must be a Tailscale address (100.64.x.x–100.127.x.x or *.ts.net). Turn on Tailscale on the PC and iPhone, then rescan the QR code."
         case .http(401): return "Wrong token – rescan the QR code in the dashboard"
         case .http(429): return "Too many failed attempts – wait 15 minutes"
         case .http(503): return "Claude is currently overloaded – try again in a moment"

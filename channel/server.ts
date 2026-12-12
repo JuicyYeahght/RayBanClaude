@@ -706,18 +706,18 @@ function buildInbound(get: (key: string) => unknown, image: Inbound['image']): I
   }
 }
 
+const NO_TAILSCALE = 'Tailscale not found on this PC – start Tailscale, then reload the dashboard. '
+  + 'Pairing is Tailscale-only so the token never travels over a plain Wi-Fi.'
+
 /**
- * Pairing link for the app. If Tailscale is running, its address is added as `remote`
- * – the app then uses Wi-Fi at home and Tailscale automatically on the go.
+ * Pairing link for the app – Tailscale-only. The LAN address is never advertised: the link always
+ * carries the PC's Tailscale IP as `host` (whatever host the dashboard asked for), and no `remote`.
+ * Without Tailscale there is nothing safe to pair with → 503 with a clear message.
  */
-function pairingUrl(host: string): string {
-  const remote = findTailscaleIp()
-  const q = new URLSearchParams({
-    host,
-    port: String(PORT),
-    token: CHANNEL_TOKEN,
-    ...(remote && remote !== host ? { remote } : {}),
-  })
+function pairingUrl(): string {
+  const host = findTailscaleIp()
+  if (!host) throw new HttpError(C.HTTP_SERVICE_UNAVAILABLE, NO_TAILSCALE)
+  const q = new URLSearchParams({ host, port: String(PORT), token: CHANNEL_TOKEN })
   return `raybanclaude://pair?${q.toString()}`
 }
 
@@ -800,15 +800,10 @@ async function handleMessage({ req }: Ctx): Promise<Response> {
 
 const QR_BORDER_MODULES = 2 // quiet zone around the QR code
 
-/** Only IPv4 or simple hostnames – nothing else ends up in the pairing link. */
-function requireHost(url: URL): string {
-  const host = url.searchParams.get('host') ?? ''
-  if (!RX.IPV4.test(host) && !RX.HOSTNAME.test(host)) throw new HttpError(C.HTTP_BAD_REQUEST, 'Invalid host')
-  return host
-}
-
-function handlePairSvg({ url }: Ctx): Response {
-  const svg = renderSVG(pairingUrl(requireHost(url)), { ecc: 'M', border: QR_BORDER_MODULES })
+// The dashboard still sends `?host=` – it is ignored on purpose: the pairing link only ever contains
+// the Tailscale IP (see pairingUrl), so a LAN address can no longer end up in the QR code.
+function handlePairSvg(): Response {
+  const svg = renderSVG(pairingUrl(), { ecc: 'M', border: QR_BORDER_MODULES })
   return new Response(svg, { headers: secHeaders({ 'Content-Type': 'image/svg+xml' }) })
 }
 
@@ -889,12 +884,18 @@ const ROUTES: Readonly<Record<string, Route>> = {
   'GET /dashboard.js': staticFile('dashboard.js', 'text/javascript; charset=utf-8'),
   'GET /api/local': {
     access: 'local',
-    handle: () => json({
-      token: CHANNEL_TOKEN, port: PORT, ips: listLanIps(), tailscale: findTailscaleIp() ?? null,
-      platform: PLATFORM, version: C.VERSION, imessage: IS_MAC,
-    }),
+    handle: () => {
+      // Tailscale-only pairing: only the Tailscale address is offered as "host" to the dashboard
+      // (LAN addresses are not advertised any more). Empty list → the dashboard shows "no network found".
+      const tailscale = findTailscaleIp()
+      return json({
+        token: CHANNEL_TOKEN, port: PORT, tailscale: tailscale ?? null,
+        ips: listLanIps().filter(ip => ip.address === tailscale),
+        platform: PLATFORM, version: C.VERSION, imessage: IS_MAC,
+      })
+    },
   },
-  'GET /api/pair-link': { access: 'local', handle: ({ url }) => json({ link: pairingUrl(requireHost(url)) }) },
+  'GET /api/pair-link': { access: 'local', handle: () => json({ link: pairingUrl() }) },
   'GET /api/pair.svg': { access: 'local', handle: handlePairSvg },
 
   // App + dashboard (token)
@@ -977,11 +978,16 @@ function onWsMessage(ws: Socket, raw: string | Buffer): void {
 }
 
 // ── Starting the server ─────────────────────────────────────────────────────────
-function startHttp(): BunServer<WsData> | undefined {
+/**
+ * One listener per address: Bun.serve binds a single hostname, so loopback (dashboard + local-only routes)
+ * and the Tailscale IP (phone) each get their own server with the same handlers. The local/admin checks
+ * are unchanged: requests on the Tailscale listener come from 100.x addresses and fail isLocalRequest.
+ */
+function serveOn(hostname: string): BunServer<WsData> | undefined {
   try {
     return Bun.serve<WsData, never>({
       port: PORT,
-      hostname: C.LISTEN_HOST,
+      hostname,
       maxRequestBodySize: C.MAX_REQUEST_BYTES,
       async fetch(req, server) {
         try {
@@ -1013,15 +1019,29 @@ function startHttp(): BunServer<WsData> | undefined {
     })
   } catch (e) {
     // Port in use or similar: the MCP part stays alive so Claude Code does not abort
-    log(`❌ HTTP server could not start on port ${PORT}: ${errorText(e)}`)
+    log(`❌ HTTP server could not start on ${hostname}:${PORT}: ${errorText(e)}`)
     log('   Is RayBan Claude already running in another Claude session? Otherwise set a different port with RAYBANCLAUDE_PORT.')
     return undefined
   }
 }
 
+/**
+ * Tailscale-only: listen on 127.0.0.1 and the Tailscale IP – never on 0.0.0.0, so the plain-http token
+ * endpoint is not reachable from a hotel/café Wi-Fi. Without Tailscale: loopback only (dashboard still works).
+ */
+function startHttp(): readonly BunServer<WsData>[] {
+  const tailscale = findTailscaleIp()
+  if (!tailscale) {
+    log('⚠️  Tailscale not found – listening on localhost only. The iPhone cannot connect until Tailscale runs')
+    log('   on this PC; then restart the channel (the app is Tailscale-only, no plain Wi-Fi connections).')
+  }
+  const hosts = tailscale ? [C.LOOPBACK_HOST, tailscale] : [C.LOOPBACK_HOST]
+  return hosts.map(serveOn).filter((s): s is BunServer<WsData> => s !== undefined)
+}
+
 function shutdown(reason: string): void {
   log(`Shutting down (${reason})`)
-  httpServer?.stop(true)
+  httpServers.forEach(s => s.stop(true))
   process.exit(0)
 }
 
@@ -1036,14 +1056,13 @@ function openDashboard(): void {
   }
 }
 
-const httpServer = startHttp()
+const httpServers = startHttp()
 
-if (httpServer) {
-  const best = listLanIps()[0]?.address ?? 'unknown'
+if (httpServers.length) {
+  const tailscale = findTailscaleIp()
   log(`🚀 RayBan Claude Channel ${C.VERSION} running on port ${PORT}`)
   log(`   Dashboard:  http://localhost:${PORT}   (QR code for pairing)`)
-  log(`   App-Host:   ${best}:${PORT}`)
-  log(`   On the go:  ${findTailscaleIp() ?? 'Tailscale not found (optional, see README)'}`)
+  log(`   App-Host:   ${tailscale ? `${tailscale}:${PORT} (Tailscale only)` : 'none – Tailscale not found, start it and restart the channel'}`)
   log(`   Token:      ${MASKED_TOKEN}  (full token in the dashboard)`)
   log(`   Voice:      ${tts.key ? 'ElevenLabs active' : 'iPhone voice (free)'}`)
   openDashboard()
