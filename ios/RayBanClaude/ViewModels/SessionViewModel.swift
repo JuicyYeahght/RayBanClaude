@@ -45,6 +45,12 @@ final class SessionViewModel: ObservableObject {
 
     /// Connected via Tailscale (away) instead of the home Wi-Fi
     @Published private(set) var viaTailscale = false
+    /// Voice engine the PC reports for reply audio ("kokoro", "elevenlabs"; empty = none)
+    @Published private(set) var pcVoiceEngine = ""
+    /// Where the last spoken reply came from, e.g. "iPhone (iOS) – Ava – Premium (en-US)" or "PC – Kokoro"
+    @Published private(set) var lastVoiceSource = ""
+    /// A Settings voice test is playing – afterwards go back to idle instead of listening
+    private var isVoiceTest = false
 
     @Published var activeFrameSource: FrameSourceType = .iPhone {
         didSet { if activeFrameSource != oldValue { switchFrameSource() } }
@@ -172,6 +178,7 @@ final class SessionViewModel: ObservableObject {
         speechManager.setLanguage(config.speechLanguage)
         speechManager.setPauseThreshold(config.speechPauseThreshold)
         speechManager.configureElevenLabs(apiKey: config.elevenLabsAPIKey, voiceId: config.elevenLabsVoiceId)
+        speechManager.setAppleVoice(config.appleVoiceId)
         speechManager.wakeWordEnabled = config.wakeWordEnabled
         phoneActions.memory = config.memoryEnabled ? memory : nil
         cameraManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
@@ -237,6 +244,7 @@ final class SessionViewModel: ObservableObject {
 
         NotificationCenter.default.publisher(for: .audioInterruptionBegan)
             .sink { [weak self] _ in
+                self?.isVoiceTest = false
                 self?.speechManager.stopListening()
                 self?.speechManager.stopSpeaking()
                 if self?.isConnected == true { self?.state = .idle }
@@ -280,6 +288,7 @@ final class SessionViewModel: ObservableObject {
             guard let self else { return }
             try? AudioSessionManager.shared.configureForVoiceChat()
             self.syncMemory() // Claude on the PC gets the memory list with the first message
+            self.pcVoiceEngine = self.bridge.pcVoiceEngine
             if !self.activeSource.isRunning { self.startActiveFrameSource() }
             self.goIdle()
         }
@@ -320,7 +329,10 @@ final class SessionViewModel: ObservableObject {
             Task { await self?.handleUserSpeech(text, fromVoice: true) }
         }
         speechManager.onVoiceNote = { [weak self] note in
-            self?.transcript.append(TranscriptMessage(role: .system, text: "🔈 [build \(Self.buildNumber)] \(note)"))
+            guard let self else { return }
+            self.transcript.append(TranscriptMessage(role: .system, text: "🔈 [build \(Self.buildNumber)] \(note)"))
+            // A voice note means the PC/ElevenLabs audio failed and the iPhone voice took over
+            self.lastVoiceSource = self.phoneVoiceLabel
         }
         speechManager.onWakeWord = { [weak self] in
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -331,7 +343,13 @@ final class SessionViewModel: ObservableObject {
             // Approval read out → listen for "Claudia, run it" right away (no wake word, no phone),
             // regardless of the follow-up setting. The answer window starts only now.
             if let request = self.pendingPermission {
+                self.isVoiceTest = false
                 self.openAnswerWindow(for: request)
+                return
+            }
+            if self.isVoiceTest {
+                self.isVoiceTest = false
+                self.goIdle()
                 return
             }
             // canTalk instead of isConnected – otherwise there was never a follow-up without a PC (direct)
@@ -566,6 +584,7 @@ final class SessionViewModel: ObservableObject {
     }
 
     func interruptSpeaking() {
+        isVoiceTest = false
         speechManager.stopSpeaking()
         state = restingState
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -796,7 +815,7 @@ final class SessionViewModel: ObservableObject {
     private func handleReply(_ reply: ClaudeBridge.Reply) {
         transcript.append(TranscriptMessage(id: reply.id, role: .assistant, text: reply.text, attachments: reply.attachments))
         finishProcessing()
-        if reply.audioPath == nil && reply.audioData == nil {
+        if reply.audioPath == nil && reply.audioData == nil && !pcVoiceEngine.isEmpty && !config.preferPhoneVoice {
             transcript.append(TranscriptMessage(role: .system, text: "🔈 [build \(Self.buildNumber)] The PC sent no voice audio – using the iPhone voice"))
         }
         speak(reply.text, audioPath: reply.audioPath, audioData: reply.audioData)
@@ -807,18 +826,58 @@ final class SessionViewModel: ObservableObject {
     }
 
     private func speak(_ text: String, audioPath: String?, audioData: Data? = nil) {
+        isVoiceTest = false // any real speech replaces a running voice test
         speechManager.stopListening()
         state = .speaking
-        if let audioData {
+        // "Always use the iPhone voice" → ignore the PC's audio and speak on the phone
+        let usePCAudio = !config.preferPhoneVoice
+        if usePCAudio, let audioData {
             speechManager.playAudioData(audioData)
-        } else if let audioPath, let request = bridge.fileRequest(audioPath) {
+            lastVoiceSource = pcVoiceLabel
+        } else if usePCAudio, let audioPath, let request = bridge.fileRequest(audioPath) {
             speechManager.playRemoteAudio(request: request, fallbackText: text)
+            lastVoiceSource = pcVoiceLabel
         } else {
-            if let audioPath {
+            if usePCAudio, let audioPath {
                 transcript.append(TranscriptMessage(role: .system, text: "🔈 Could not build the voice audio address (\(audioPath)) – using the iPhone voice"))
             }
             speechManager.speak(text)
+            lastVoiceSource = phoneVoiceLabel
         }
+    }
+
+    // MARK: - Voice source
+
+    /// "iPhone (iOS) – Ava – Premium (en-US)"
+    var phoneVoiceLabel: String {
+        if speechManager.usesElevenLabs { return "iPhone app – ElevenLabs" }
+        return "iPhone (iOS) – " + (speechManager.currentAppleVoice.map { SpeechManager.label(for: $0) } ?? "system voice")
+    }
+
+    /// "PC – Kokoro"
+    var pcVoiceLabel: String {
+        let names = ["kokoro": "Kokoro", "elevenlabs": "ElevenLabs"]
+        return "PC – " + (names[pcVoiceEngine] ?? "PC voice")
+    }
+
+    /// Which voice replies will use right now
+    var activeVoiceSourceLabel: String {
+        (isConnected && !pcVoiceEngine.isEmpty && !config.preferPhoneVoice) ? pcVoiceLabel : phoneVoiceLabel
+    }
+
+    /// Settings → "Test voice": the chosen iPhone voice says its name and where it comes from
+    func testVoice() {
+        guard state != .speaking, state != .listening, pendingPermission == nil else { return }
+        let name = speechManager.currentAppleVoice?.name ?? "the iPhone voice"
+        var sample = "Hi, I'm \(name). This voice comes from iOS on your iPhone."
+        if isConnected && !pcVoiceEngine.isEmpty && !config.preferPhoneVoice {
+            sample += " Your replies currently use \(pcVoiceLabel.replacingOccurrences(of: "PC – ", with: "")) on your PC."
+        }
+        isVoiceTest = true
+        speechManager.stopListening()
+        state = .speaking
+        speechManager.speakWithPhoneVoice(sample)
+        lastVoiceSource = "iPhone (iOS) – " + (speechManager.currentAppleVoice.map { SpeechManager.label(for: $0) } ?? "system voice")
     }
 
     private func finishProcessing() {
@@ -1027,21 +1086,27 @@ final class SessionViewModel: ObservableObject {
     static func permissionPrompt(for request: PermissionRequest) -> String {
         let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))
         var prompt = "Claude wants to \(spokenAction(for: request.toolName))"
-        // The actual command/input comes FIRST – Claude's own description could be misleading
-        let preview = request.inputPreview.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !preview.isEmpty {
-            let head = 160, tail = 80
-            if preview.count > head + tail {
-                // Never cut silently: a harmless start could hide a dangerous end
-                prompt += ". Command: \(preview.prefix(head)) … and it ends with: \(preview.suffix(tail))"
-            } else {
-                prompt += ". Command: \(preview)"
-            }
-        }
+        // Your choice: say WHAT it does (Claude's short description), not the raw command.
+        // The full command is still shown on the phone screen (ContentView approval card).
         let description = request.description.trimmingCharacters(in: trimSet)
-        if !description.isEmpty { prompt += ". Claude describes it as: \(description)" }
+        let preview = request.inputPreview.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spokenPreviewLimit = 120
+        if isMemoryTool(request.toolName), !preview.isEmpty {
+            // For memory, what gets saved IS the point – read it (shortened)
+            prompt += ": \(preview.prefix(spokenPreviewLimit))"
+        } else if !description.isEmpty {
+            prompt += ": \(description)"
+        } else if !preview.isEmpty {
+            // No description given → fall back to a short look at the command
+            prompt += ". Command: \(preview.prefix(spokenPreviewLimit))"
+        }
         if requiresTap(request) { return prompt + ". This one needs a tap on your phone." }
         return prompt + ". To approve, say: Claudia, run it."
+    }
+
+    /// remember / forget – their input is the memory text itself
+    static func isMemoryTool(_ toolName: String) -> Bool {
+        toolName.hasSuffix("__remember") || toolName.hasSuffix("__forget")
     }
 
     /// Tool name as something you can listen to ("Bash" → "run a shell command")

@@ -53,6 +53,10 @@ struct ClaudeConfig: Codable, Equatable {
     /// Glasses gestures: double tap = listen, capture button = "What do you see?" (keeps the session open).
     /// Off by default – experimental until tested on real glasses.
     var glassesGestures: Bool = false
+    /// iPhone voice chosen in Settings (AVSpeechSynthesisVoice identifier). Empty = best installed voice.
+    var appleVoiceId: String = ""
+    /// Always use the iPhone voice, even when the PC sends its own voice audio (Kokoro / ElevenLabs)
+    var preferPhoneVoice: Bool = false
 
     // Secrets are stored in the Keychain, not in UserDefaults
     var channelToken: String = ""
@@ -80,7 +84,7 @@ struct ClaudeConfig: Codable, Equatable {
         case gatewayHost, remoteHost, gatewayPort, connectionMode, videoFrameInterval, videoJPEGQuality
         case speechPauseThreshold, elevenLabsVoiceId, speechLanguage, autoListen, wakeWordEnabled
         case directModel, directFallback, webSearchEnabled, memoryEnabled, listenWhenLocked, keepScreenOn
-        case glassesGestures
+        case glassesGestures, appleVoiceId, preferPhoneVoice
     }
 
     var isConfigured: Bool { baseURL != nil && !channelToken.isEmpty }
@@ -221,5 +225,7 @@ extension ClaudeConfig {
         listenWhenLocked = try c.decodeIfPresent(Bool.self, forKey: .listenWhenLocked) ?? defaults.listenWhenLocked
         keepScreenOn = try c.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? defaults.keepScreenOn
         glassesGestures = try c.decodeIfPresent(Bool.self, forKey: .glassesGestures) ?? defaults.glassesGestures
+        appleVoiceId = try c.decodeIfPresent(String.self, forKey: .appleVoiceId) ?? defaults.appleVoiceId
+        preferPhoneVoice = try c.decodeIfPresent(Bool.self, forKey: .preferPhoneVoice) ?? defaults.preferPhoneVoice
     }
 }

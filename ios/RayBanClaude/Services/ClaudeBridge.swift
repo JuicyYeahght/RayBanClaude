@@ -20,6 +20,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
     @Published private(set) var state: ConnectionState = .disconnected
     /// Connected via Tailscale – with Tailscale-only this is true whenever the app is connected
     @Published private(set) var isRemote = false
+    /// Voice engine the PC uses for reply audio ("kokoro", "elevenlabs"; empty = none, the iPhone speaks)
+    private(set) var pcVoiceEngine = ""
     var isConnected: Bool { state == .connected }
 
     // MARK: Callbacks to the ViewModel
@@ -141,6 +143,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
         closeSocket()
         hostQueue.removeAll()
         isRemote = false
+        pcVoiceEngine = ""
         state = .disconnected
         onDisconnected?()
     }
@@ -191,6 +194,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
     }
 
     private func connectGateway() async {
+        pcVoiceEngine = "" // the gateway sends no voice-engine status
         state = .connecting
         var lastError: Error = missingHostError // stays if there is no Tailscale address to try
         for host in candidateHosts {
@@ -240,6 +244,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
         switch type {
         case "status":
             if json["status"] as? String == "connected" {
+                pcVoiceEngine = json["tts_engine"] as? String ?? ""
                 isRemote = true // Tailscale-only: connected means connected via Tailscale
                 hostQueue.removeAll()
                 state = .connected

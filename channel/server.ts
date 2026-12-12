@@ -116,6 +116,10 @@ readEnvFile().forEach((value, key) => {
 })
 
 const PORT = parsePort(process.env.RAYBANCLAUDE_PORT, C.DEFAULT_PORT)
+/** Which engine makes reply audio – the app shows it as the voice source ('' = none, the iPhone speaks) */
+type TtsEngine = '' | 'elevenlabs' | 'kokoro'
+const ttsEngine = (): TtsEngine => (tts.key ? 'elevenlabs' : '')
+
 const tts = {
   key: process.env.ELEVENLABS_API_KEY ?? '',
   voice: process.env.ELEVENLABS_VOICE_ID ?? C.ELEVENLABS_DEFAULT_VOICE,
@@ -212,7 +216,7 @@ async function readJson(req: Request): Promise<Record<string, unknown>> {
 interface Attachment { readonly name: string; readonly url: string }
 
 type WireOut =
-  | { readonly type: 'status'; readonly status: 'connected'; readonly version: string; readonly tts: boolean }
+  | { readonly type: 'status'; readonly status: 'connected'; readonly version: string; readonly tts: boolean; readonly tts_engine: TtsEngine }
   | { readonly type: 'ack'; readonly id: string }
   | { readonly type: 'reply'; readonly id: string; readonly text: string; readonly audio_url?: string; readonly audio_b64?: string; readonly reply_to?: string; readonly files?: readonly Attachment[] }
   | { readonly type: 'edit'; readonly id: string; readonly text: string; readonly audio_url?: string }
@@ -1041,7 +1045,7 @@ function serveOn(hostname: string): BunServer<WsData> | undefined {
         open(ws) {
           clients.add(ws)
           log(`📱 App connected (${clients.size} active)`)
-          ws.send(JSON.stringify({ type: 'status', status: 'connected', version: C.VERSION, tts: !!tts.key } satisfies WireOut))
+          ws.send(JSON.stringify({ type: 'status', status: 'connected', version: C.VERSION, tts: !!tts.key, tts_engine: ttsEngine() } satisfies WireOut))
           // Approvals still waiting → hand them to the (re)connected app (it ignores duplicates)
           permissionPayloads.forEach(m => ws.send(JSON.stringify(m)))
         },

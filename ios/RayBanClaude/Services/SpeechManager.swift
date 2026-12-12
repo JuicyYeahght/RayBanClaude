@@ -145,6 +145,8 @@ final class SpeechManager: NSObject, ObservableObject {
 
     private var elevenLabsClient: ElevenLabsTTSClient?
     private var elevenLabsVoiceId: String = ElevenLabsVoice.allVoices[0].id
+    /// iPhone voice picked in Settings (empty = best installed voice for the language)
+    private var appleVoiceId = ""
     private let appleSynthesizer = AVSpeechSynthesizer()
 
     private var silenceTimer: Timer?
@@ -188,6 +190,25 @@ final class SpeechManager: NSObject, ObservableObject {
     func setLanguage(_ code: String) {
         languageCode = code
         speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: code))
+    }
+
+    func setAppleVoice(_ identifier: String) {
+        appleVoiceId = identifier
+    }
+
+    /// ElevenLabs is set up in the app (then `speak` uses it instead of the iPhone voice)
+    var usesElevenLabs: Bool { elevenLabsClient != nil }
+
+    /// Always the iPhone (iOS) voice, never ElevenLabs – for the Settings voice test
+    func speakWithPhoneVoice(_ text: String) {
+        stopSpeaking()
+        isSpeaking = true
+        speakWithApple(text)
+    }
+
+    /// The iPhone voice that will actually speak (the chosen one, or the best installed one)
+    var currentAppleVoice: AVSpeechSynthesisVoice? {
+        Self.voice(identifier: appleVoiceId, language: languageCode)
     }
 
     func configureElevenLabs(apiKey: String, voiceId: String) {
@@ -492,10 +513,38 @@ final class SpeechManager: NSObject, ObservableObject {
     private func speakWithApple(_ text: String) {
         try? AudioSessionManager.shared.configureForVoiceChat()
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = Self.bestVoice(for: languageCode)
+        utterance.voice = currentAppleVoice
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         currentUtterance = utterance
         appleSynthesizer.speak(utterance)
+    }
+
+    /// The chosen voice if it is still installed, otherwise the best one for the language
+    static func voice(identifier: String, language code: String) -> AVSpeechSynthesisVoice? {
+        if !identifier.isEmpty, let chosen = AVSpeechSynthesisVoice(identifier: identifier) { return chosen }
+        return bestVoice(for: code)
+    }
+
+    /// Installed iPhone voices for the same base language (e.g. every English accent),
+    /// best quality first, then by name. Novelty voices ("Bells", "Bubbles" …) are left out.
+    static func installedVoices(for code: String) -> [AVSpeechSynthesisVoice] {
+        let base = String(code.prefix(2))
+        return AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix(base) && !$0.voiceTraits.contains(.isNoveltyVoice) }
+            .sorted { ($0.quality.rawValue, $1.name) > ($1.quality.rawValue, $0.name) }
+    }
+
+    /// "Ava – Premium (en-US)"
+    static func label(for voice: AVSpeechSynthesisVoice) -> String {
+        "\(voice.name) – \(qualityName(voice.quality)) (\(voice.language))"
+    }
+
+    static func qualityName(_ quality: AVSpeechSynthesisVoiceQuality) -> String {
+        switch quality {
+        case .premium: return "Premium"
+        case .enhanced: return "Enhanced"
+        default: return "Standard"
+        }
     }
 
     /// Best installed voice for the language (Premium > Enhanced > Standard)

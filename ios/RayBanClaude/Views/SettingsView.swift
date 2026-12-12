@@ -334,6 +334,18 @@ struct SettingsView: View {
                 LabeledContent("Send after speech pause", value: String(format: "%.1f s", viewModel.config.speechPauseThreshold))
                 Slider(value: $viewModel.config.speechPauseThreshold, in: 0.5...3.0, step: 0.25)
             }
+            Picker("iPhone voice", selection: $viewModel.config.appleVoiceId) {
+                Text("Automatic (best installed)").tag("")
+                ForEach(SpeechManager.installedVoices(for: viewModel.config.speechLanguage), id: \.identifier) { voice in
+                    Text(SpeechManager.label(for: voice)).tag(voice.identifier)
+                }
+            }
+            Toggle("Always use the iPhone voice", isOn: $viewModel.config.preferPhoneVoice)
+            LabeledContent("Replies use", value: viewModel.activeVoiceSourceLabel)
+            if !viewModel.lastVoiceSource.isEmpty {
+                LabeledContent("Last reply came from", value: viewModel.lastVoiceSource)
+            }
+            Button("Test voice") { viewModel.testVoice() }
             Toggle("Wake word \"Claudia\"", isOn: $viewModel.config.wakeWordEnabled)
             Toggle("Keep listening briefly after the answer", isOn: $viewModel.config.autoListen)
             Toggle("Keep listening when the iPhone is locked", isOn: $viewModel.config.listenWhenLocked)
@@ -356,10 +368,10 @@ struct SettingsView: View {
             HUDLabel("Language & Voice")
         } footer: {
             Text((viewModel.config.wakeWordEnabled
-                  ? "With the wake word the app listens hands-free – like Meta AI, even with the iPhone locked in your pocket (the orange microphone dot then appears at the top right). Say \"Claudia\" or \"Claudi\" and then your question. Recognition runs only on the iPhone. "
+                  ? "With the wake word the app listens hands-free – like Meta AI, even with the iPhone locked in your pocket (the orange microphone dot then appears at the top right). Say \"Claudia\" and then your question. Recognition runs only on the iPhone. "
                   : "")
                  + (viewModel.config.connectionMode == .channel
-                 ? "The default is the free iPhone voice. You set an ElevenLabs voice in the PC dashboard. Tip: under iOS Settings → Accessibility → Spoken Content → Voices, download a \"Premium\" voice – it sounds much more natural."
+                 ? "The iPhone voice is free and runs on the phone (iOS). If the PC has its own voice (Kokoro), replies use it unless \"Always use the iPhone voice\" is on. More iPhone voices: iOS Settings → Accessibility → Read & Speak (older iOS: Spoken Content) → Voices – \"Premium\" ones sound much more natural."
                  : "Without an ElevenLabs key the free iPhone voice is used."))
         }
     }
