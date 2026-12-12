@@ -90,6 +90,10 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private var idleStopTask: Task<Void, Never>?
     /// Audio (HFP) has been set up once and had time to settle
     private var audioSettled = false
+    /// How the last photo was made – see `photoReport`
+    private(set) var photoReport: String?
+    /// Which path `takePhoto()` took last time (glasses photo or video-frame fallback, and why)
+    private var lastPhotoPath = "none"
 
     // MARK: Session and gesture state
 
@@ -259,9 +263,16 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// Trigger a photo directly on the glasses (sharper than a video frame). Starts the camera on
     /// demand and switches it off again after a short grace period.
     func capturePhoto() async -> Data? {
-        guard isArmed else { return nil }
+        let started = Date()
+        let wasRunning = isRunning
+        photoReport = nil
+        guard isArmed else {
+            photoReport = "[photo report: glasses not armed]"
+            return nil
+        }
         if !isRunning {
             guard await bringUpCamera() else {
+                photoReport = "[photo report: camera did not start, status=\(connectionStatus.label)]"
                 scheduleIdleStop()
                 return nil
             }
@@ -269,20 +280,32 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
         idleStopTask?.cancel()
         var photo = await takePhoto()
+        var paths = [lastPhotoPath]
         var attempt = 0
         while let data = photo, Self.isNearlyBlack(data), attempt < blackPhotoRetries {
             attempt += 1
             print("[Glasses] Photo is black (\(data.count) bytes) – retry \(attempt)/\(blackPhotoRetries)")
             try? await Task.sleep(nanoseconds: blackRetryDelay)
             photo = await takePhoto()
+            paths.append(lastPhotoPath)
         }
         scheduleIdleStop()
+        let brightness = photo.flatMap(Self.averageLuminance).map(String.init) ?? "n/a"
+        let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
+        photoReport = "[photo report: build=dark-fix-2 warm=\(wasRunning) paths=\(paths.joined(separator: ","))"
+            + " retries=\(attempt) brightness=\(brightness)/255 bytes=\(photo?.count ?? 0) time=\(elapsed)s]"
         return photo
     }
 
     /// True if the JPEG is (almost) completely black. Undecodable data counts as not black.
     private static func isNearlyBlack(_ data: Data) -> Bool {
-        guard let cgImage = UIImage(data: data)?.cgImage else { return false }
+        guard let average = averageLuminance(data) else { return false }
+        return average < blackLuminanceThreshold
+    }
+
+    /// Average brightness (0–255) of the JPEG, nil if it can't be decoded
+    private static func averageLuminance(_ data: Data) -> Int? {
+        guard let cgImage = UIImage(data: data)?.cgImage else { return nil }
         let side = luminanceProbeSize
         var pixels = [UInt8](repeating: 0, count: side * side)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
@@ -295,9 +318,8 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
             return true
         }
-        guard drawn else { return false }
-        let average = pixels.reduce(0) { $0 + Int($1) } / pixels.count
-        return average < blackLuminanceThreshold
+        guard drawn else { return nil }
+        return pixels.reduce(0) { $0 + Int($1) } / pixels.count
     }
 
     /// Start the camera and wait for the stream. If it doesn't restart on the continuing session
@@ -348,11 +370,16 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     }
 
     private func takePhoto() async -> Data? {
-        guard let stream = camera?.stream, stream.state == .streaming else { return latestFrame }
+        guard let stream = camera?.stream, stream.state == .streaming else {
+            lastPhotoPath = "frame(stream=\(camera.map { "\($0.stream.state)" } ?? "none"))"
+            return latestFrame
+        }
         photoWaiter?.resume(returning: nil)
+        var refused = false
         let photo: Data? = await withCheckedContinuation { continuation in
             photoWaiter = continuation
             if !stream.capturePhoto(format: .jpeg) {
+                refused = true
                 resolvePhoto(nil)
                 return
             }
@@ -362,6 +389,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             }
         }
         // A photo from the glasses wins; the video frame is only the fallback
+        lastPhotoPath = photo != nil ? "glasses" : (refused ? "frame(capture-refused)" : "frame(photo-timeout)")
         return photo ?? latestFrame
     }
 

@@ -112,6 +112,8 @@ final class SessionViewModel: ObservableObject {
     private var gatewayMemorySent = false
     /// The photo Claude received last (for "Take a photo" → save to the photo library)
     private var lastPhoto: (data: Data, date: Date)?
+    /// Diagnostics from the last photo attempt (path, brightness, retries) – goes along to Claude
+    private var lastPhotoReport: String?
     /// For this long the last photo still counts as "the photo from just now"
     private let lastPhotoValidity: TimeInterval = 120
     /// Route of the question currently being processed
@@ -675,7 +677,9 @@ final class SessionViewModel: ObservableObject {
         } else if viaChannel {
             do {
                 armWatchdog(replyTimeout: false)
-                try await bridge.send(.init(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode, image: image))
+                // Temporary diagnostics while the black glasses photos are being tracked down
+                let sent = image != nil ? text + (lastPhotoReport.map { "\n\($0)" } ?? "") : text
+                try await bridge.send(.init(id: id, text: sent, source: activeFrameSource, mode: modeManager.activeMode, image: image))
             } catch {
                 errorMessage = error.localizedDescription
                 finishProcessing()
@@ -687,6 +691,7 @@ final class SessionViewModel: ObservableObject {
 
     /// Photo for a question: iPhone viewfinder → current frame; glasses → briefly turn the camera on, take a photo, turn it off again
     private func photoForQuestion() async -> Data? {
+        lastPhotoReport = nil
         if activeFrameSource == .iPhone, let frame = activeSource.consumeFrame() {
             lastPhoto = (frame, Date())
             return frame
@@ -704,9 +709,11 @@ final class SessionViewModel: ObservableObject {
     /// the iPhone camera steps in (if the app is open).
     private func takePhoto() async -> Data? {
         var captured = await activeSource.capturePhoto()
+        lastPhotoReport = activeSource.photoReport
         if captured == nil, activeFrameSource == .rayBan, let fallback = await iPhoneFallbackPhoto() {
             notice = "Glasses not ready – photo with the iPhone camera"
             captured = fallback
+            lastPhotoReport = (lastPhotoReport ?? "") + " [used iPhone camera instead]"
         }
         guard let photo = captured else { return nil }
         lastPhoto = (photo, Date())
@@ -911,7 +918,7 @@ final class SessionViewModel: ObservableObject {
         do {
             // Reply even without a photo – otherwise Claude waits in vain
             try await bridge.send(.init(id: "photo-\(UUID().uuidString.prefix(8))",
-                                        text: photo == nil ? "(Photo not possible – camera not ready)" : "",
+                                        text: (photo == nil ? "(Photo not possible – camera not ready) " : "") + (lastPhotoReport ?? ""),
                                         source: activeFrameSource, mode: modeManager.activeMode, image: photo, inReplyTo: id))
         } catch {
             errorMessage = error.localizedDescription

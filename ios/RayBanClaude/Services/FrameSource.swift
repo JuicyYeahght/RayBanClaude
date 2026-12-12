@@ -43,6 +43,12 @@ protocol FrameSource: AnyObject {
     func capturePhoto() async -> Data?
     /// Wake the camera early – e.g. as soon as “What is this …” is recognized
     func prepareCapture()
+    /// One-line report on how the last `capturePhoto()` went (path, brightness, retries) – sent along to Claude
+    var photoReport: String? { get }
+}
+
+extension FrameSource {
+    var photoReport: String? { nil }
 }
 
 enum FrameSourceStatus: Equatable {
