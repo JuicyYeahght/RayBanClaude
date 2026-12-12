@@ -69,6 +69,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private var camera: Camera?
     private var inputs: Inputs?
     private let sessionTokens = ListenerTokenBag()
+    private let sessionErrorTokens = ListenerTokenBag()
     private let streamTokens = ListenerTokenBag()
     private let inputsTokens = ListenerTokenBag()
     private let deviceTokens = ListenerTokenBag()
@@ -98,6 +99,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private var captureTrace: [String] = []
     private var captureTraceStart = Date()
     private let maxTraceEntries = 30
+    private let lateErrorGrace: UInt64 = 500_000_000           // 0.5 s
 
     private func trace(_ event: String) {
         guard captureTrace.count < maxTraceEntries else { return }
@@ -284,7 +286,9 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
         if !isRunning {
             guard await bringUpCamera() else {
-                photoReport = "[photo report: build=trace-3 camera did not start, status=\(connectionStatus.label)"
+                // Session errors can arrive a moment after the stop – give them time to land in the trace
+                try? await Task.sleep(nanoseconds: lateErrorGrace)
+                photoReport = "[photo report: build=trace-4 camera did not start, status=\(connectionStatus.label)"
                     + " trace: \(captureTrace.joined(separator: " | "))]"
                 scheduleIdleStop()
                 return nil
@@ -305,7 +309,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         scheduleIdleStop()
         let brightness = photo.flatMap(Self.averageLuminance).map(String.init) ?? "n/a"
         let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
-        photoReport = "[photo report: build=trace-3 warm=\(wasRunning) paths=\(paths.joined(separator: ","))"
+        photoReport = "[photo report: build=trace-4 warm=\(wasRunning) paths=\(paths.joined(separator: ","))"
             + " retries=\(attempt) brightness=\(brightness)/255 bytes=\(photo?.count ?? 0) time=\(elapsed)s"
             + " trace: \(captureTrace.joined(separator: " | "))]"
         return photo
@@ -488,6 +492,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             if device.linkState == .connected { return 0 }
             return device.compatibility() == .compatible ? 1 : 2
         }
+        trace("devices: " + (devices.isEmpty ? "none" : devices.map { "link=\($0.linkState) compat=\($0.compatibility())" }.joined(separator: "; ")))
         return devices.min { rank($0) < rank($1) }?.identifier
     }
 
@@ -522,6 +527,15 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         session.statePublisher.listen { [weak self] state in
             Task { @MainActor [weak self] in self?.handle(sessionState: state, of: session) }
         }.store(in: sessionTokens)
+        // Why the glasses end a session (already exists, thermal, battery, …) – only reported here.
+        // Own token bag: the error can arrive after teardown has cleared `sessionTokens`.
+        sessionErrorTokens.clear()
+        session.errorPublisher.listen { [weak self] error in
+            Task { @MainActor [weak self] in
+                self?.trace("session error: \(error) – \(error.localizedDescription)")
+                print("[Glasses] Session error: \(error)")
+            }
+        }.store(in: sessionErrorTokens)
         do {
             try session.start()
         } catch {
