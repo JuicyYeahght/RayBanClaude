@@ -72,6 +72,12 @@ jobs:
           NAME=1-conversation shoot
           NAME=2-call-confirmation shoot -demoConfirm
           NAME=3-settings shoot -demoSettings
+          # One conversation shot per theme, plus Settings in the two HUD themes
+          for THEME in graphite darkroom nightVision cyberpunk jarvis ultron; do
+            NAME=theme-$THEME shoot -demoTheme $THEME
+          done
+          NAME=theme-cyberpunk-settings shoot -demoSettings -demoTheme cyberpunk
+          NAME=theme-jarvis-settings shoot -demoSettings -demoTheme jarvis
           ls -la screenshots
 
       - name: Crash reports

@@ -11,41 +11,131 @@ struct SettingsView: View {
     @State private var isTesting = false
     @State private var showRayBanInstructions = false
     @State private var showAddCustomMode = false
+    /// Set when a theme is picked: the rebuilt list scrolls back to the theme rows
+    @State private var scrollToTheme = false
+
+    /// Theme changes rebuild the NavigationStack below (`.id`), not this view,
+    /// so the sheet stays open and all @State above survives.
+    @ObservedObject private var theme = ThemeStore.shared
 
     var body: some View {
         NavigationStack {
-            List {
-                Group {
-                    connectionSection
-                    directSection
-                    memorySection
-                    modesSection
-                    cameraSection
-                    rayBanSection
-                    voiceSection
-                    aboutSection
-                }
-                .hudSection()
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Settings")
-            .hudList()
-            .sheet(isPresented: $showRayBanInstructions) { RayBanInstructionsView() }
-            .sheet(isPresented: $showAddCustomMode) { AddCustomModeView(modeManager: modeManager) }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(viewModel.isConnected ? "Reconnect" : "Connect") {
-                        Task { await viewModel.connect() }
-                        dismiss()
+            ScrollViewReader { proxy in
+                settingsList
+                    .onAppear {
+                        guard scrollToTheme else { return }
+                        scrollToTheme = false
+                        DispatchQueue.main.async {
+                            proxy.scrollTo(theme.id.rawValue, anchor: .center)
+                        }
                     }
-                    .fontWeight(.medium)
+            }
+        }
+        .id(theme.id)
+        .tint(Color.hudCyan)
+    }
+
+    private var settingsList: some View {
+        List {
+            Group {
+                connectionSection
+                appearanceSection
+                directSection
+                memorySection
+                modesSection
+                cameraSection
+                rayBanSection
+                voiceSection
+                aboutSection
+            }
+            .hudSection()
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Settings")
+        .hudList()
+        .sheet(isPresented: $showRayBanInstructions) { RayBanInstructionsView() }
+        .sheet(isPresented: $showAddCustomMode) { AddCustomModeView(modeManager: modeManager) }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Done") { dismiss() }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(viewModel.isConnected ? "Reconnect" : "Connect") {
+                    Task { await viewModel.connect() }
+                    dismiss()
+                }
+                .fontWeight(.medium)
+            }
+        }
+        .onAppear { portText = String(viewModel.config.gatewayPort) }
+    }
+
+    // MARK: - Appearance
+
+    private var appearanceSection: some View {
+        Section {
+            ForEach(HUDThemeID.allCases) { option in
+                themeRow(option)
+            }
+            Toggle("Animate background", isOn: $theme.animateBackground)
+                .disabled(!theme.id.palette.isAnimated)
+                .accessibilityIdentifier("settings-animate-background")
+        } header: {
+            HUDLabel("Appearance")
+        } footer: {
+            Text("Animated themes pause in Low Power Mode and with Reduce Motion")
+        }
+    }
+
+    private func themeRow(_ option: HUDThemeID) -> some View {
+        let palette = option.palette
+        let isSelected = theme.id == option
+        let third = palette.accent2 != palette.accent ? palette.accent2 : palette.ok
+        return Button {
+            guard !isSelected else { return }
+            scrollToTheme = true
+            theme.id = option
+        } label: {
+            HStack(spacing: 12) {
+                HStack(spacing: 4) {
+                    swatchDot(palette.surface)
+                    swatchDot(palette.accent)
+                    swatchDot(third)
+                }
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(option.name)
+                            .foregroundStyle(Color.hudInk)
+                        if palette.isAnimated {
+                            Text("Animated")
+                                .font(.hudMono(11))
+                                .foregroundStyle(Color.hudFaint)
+                        }
+                    }
+                    Text(option.summary)
+                        .font(.caption)
+                        .foregroundStyle(Color.hudMuted)
+                }
+                Spacer(minLength: 8)
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.hudCyan)
                 }
             }
-            .onAppear { portText = String(viewModel.config.gatewayPort) }
+            .contentShape(Rectangle())
         }
+        .id(option.rawValue)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("settings-theme-\(option.rawValue)")
+    }
+
+    private func swatchDot(_ rgb: UInt32) -> some View {
+        Circle()
+            .fill(Color(rgb: rgb))
+            .frame(width: 12, height: 12)
+            .overlay(Circle().strokeBorder(Color.hudLineStrong, lineWidth: HUDMetrics.hairline))
     }
 
     // MARK: - Connection
@@ -106,7 +196,7 @@ struct SettingsView: View {
                     testConnection()
                 } label: {
                     HStack {
-                        Label("Test connection", systemImage: "bolt.horizontal.circle")
+                        SettingsActionLabel(title: "Test connection", systemImage: "bolt.horizontal.circle")
                         Spacer()
                         if isTesting {
                             ProgressView()
@@ -131,11 +221,11 @@ struct SettingsView: View {
     private var connectionFooter: String {
         switch viewModel.config.connectionMode {
         case .channel:
-            return "Double-click start.cmd on the PC, then scan the QR code in the dashboard with the iPhone camera. Runs on your Claude subscription with all PC tools. Away from home: install Tailscale on the PC and iPhone and pair again."
+            return "Run start.cmd on the PC and scan its QR code. Uses your Claude subscription and all PC tools. Away from home, install Tailscale on both devices and pair again"
         case .gateway:
-            return "Standalone server on the PC with an Anthropic API key (pay per request). The token is shown in the server window at startup."
+            return "Standalone PC server with an Anthropic API key, paid per request. The token appears in the server window at startup"
         case .direct:
-            return "The iPhone asks Claude directly over the internet. Needs an API key, see below."
+            return "The iPhone asks Claude directly over the internet. Needs an API key (below)"
         }
     }
 
@@ -167,12 +257,12 @@ struct SettingsView: View {
             }
             Toggle("Web search", isOn: $viewModel.config.webSearchEnabled)
             if let url = URL(string: "https://console.anthropic.com/settings/keys") {
-                Link(destination: url) { Label("Create an API key at Anthropic", systemImage: "key") }
+                Link(destination: url) { SettingsActionLabel(title: "Create an API key at Anthropic", systemImage: "key") }
             }
         } header: {
             HUDLabel("No PC (on the go)")
         } footer: {
-            Text("Paid per question: usually 1–3 cents with Claude Opus 5.5, less with Sonnet and Haiku, about 1 cent per web search. Your Claude subscription does not apply. Without the PC there are no PC tools (email, files); timers, calls, navigation and photos still work. The key is stored only in this iPhone's Keychain.")
+            Text("Paid per question, not by your subscription: usually 1–3 cents with Opus 5.5, less with Sonnet or Haiku, about 1 cent per web search. No PC tools (email, files); timers, calls, navigation and photos still work. The key stays in this iPhone's Keychain")
         }
     }
 
@@ -187,13 +277,17 @@ struct SettingsView: View {
                     Text(viewModel.config.memoryEnabled ? "\(viewModel.memory.items.count) entries" : "Off")
                         .monospacedDigit()
                 } label: {
-                    Label("What Claude knows about you", systemImage: "bookmark")
+                    Label {
+                        Text("What Claude knows about you").foregroundStyle(Color.hudInk)
+                    } icon: {
+                        Image(systemName: "bookmark").foregroundStyle(Color.hudMuted)
+                    }
                 }
             }
         } header: {
             HUDLabel("Memory")
         } footer: {
-            Text("Say \"Claudia, remember\" and Claude keeps it, with or without the PC. To bring in what Claude knows from your chats, paste it, or use the Claude desktop app on the PC.")
+            Text("Say \"Claudia, remember …\" to save something, with or without the PC. To bring in what Claude knows from your chats, paste it or use the Claude desktop app on the PC")
         }
     }
 
@@ -220,12 +314,12 @@ struct SettingsView: View {
             Button {
                 showAddCustomMode = true
             } label: {
-                Label("Create custom mode", systemImage: "plus.circle")
+                SettingsActionLabel(title: "Create custom mode", systemImage: "plus.circle")
             }
         } header: {
             HUDLabel("Modes")
         } footer: {
-            Text("Modes give Claude expertise and an answer style. Active mode: \(modeManager.activeMode.name). Swipe left to delete a custom mode.")
+            Text("Active: \(modeManager.activeMode.name). Modes set Claude's expertise and answer style. Swipe left to delete a custom mode")
         }
     }
 
@@ -267,7 +361,7 @@ struct SettingsView: View {
         } header: {
             HUDLabel("Camera")
         } footer: {
-            Text("With every question the current image goes to Claude. Higher quality helps with reading text but uses more data.")
+            Text("The current image goes with every question. Higher quality reads text better but uses more data")
         }
     }
 
@@ -313,18 +407,18 @@ struct SettingsView: View {
                 Button {
                     Task { await viewModel.connectGlasses() }
                 } label: {
-                    Label("Connect glasses via Meta AI", systemImage: "link.circle")
+                    SettingsActionLabel(title: "Connect glasses via Meta AI", systemImage: "link.circle")
                 }
             }
             Button {
                 showRayBanInstructions = true
             } label: {
-                Label("Ray-Ban Meta Gen 2 guide", systemImage: "book.closed")
+                SettingsActionLabel(title: "Ray-Ban Meta Gen 2 guide", systemImage: "book.closed")
             }
         } header: {
             HUDLabel("Ray-Ban Meta")
         } footer: {
-            Text("Register once in the Meta AI app. After that the glasses come first for camera, microphone and speakers; the iPhone is the fallback. The camera turns on only when a question needs a photo. Gestures (experimental, off by default): double-tap the touchpad and Claude listens, short-press the capture button and Claude describes what you see. With gestures on, the connection to the glasses stays open.")
+            Text("Register once in the Meta AI app; then the glasses come first for camera, mic and speakers, the iPhone is the fallback. The camera turns on only when a question needs a photo. Gestures (off by default): double-tap the touchpad to talk, short-press the capture button and Claude describes what you see. With gestures on, the glasses stay connected")
         }
     }
 
@@ -362,7 +456,7 @@ struct SettingsView: View {
             if !viewModel.lastVoiceSource.isEmpty {
                 LabeledContent("Last reply came from", value: viewModel.lastVoiceSource)
             }
-            Button("Test voice") { viewModel.testVoice() }
+            Button { viewModel.testVoice() } label: { Text("Test voice").foregroundStyle(Color.hudCyan) }
             Toggle("Wake word \"Claudia\"", isOn: $viewModel.config.wakeWordEnabled)
             Toggle("Keep listening briefly after the answer", isOn: $viewModel.config.autoListen)
             Toggle("Keep listening when the iPhone is locked", isOn: $viewModel.config.listenWhenLocked)
@@ -385,11 +479,11 @@ struct SettingsView: View {
             HUDLabel("Language and voice")
         } footer: {
             Text((viewModel.config.wakeWordEnabled
-                  ? "With the wake word the app listens hands-free, even with the iPhone locked (the orange microphone dot shows at the top right). Say \"Claudia\", then your question. Recognition runs only on the iPhone. "
+                  ? "With the wake word the app listens hands-free, even when locked (orange mic dot at the top right). Say \"Claudia\", then your question. Recognition stays on the iPhone. "
                   : "")
                  + (viewModel.config.connectionMode == .channel
-                 ? "The iPhone voice is free and runs on the phone. If the PC has its own voice (Kokoro), replies use it unless \"Always use the iPhone voice\" is on. More iPhone voices: iOS Settings → Accessibility → Read & Speak (older iOS: Spoken Content) → Voices."
-                 : "Without an ElevenLabs key the free iPhone voice is used."))
+                 ? "The iPhone voice is free and on-device. If the PC has a voice (Kokoro), replies use it unless \"Always use the iPhone voice\" is on. More voices: iOS Settings → Accessibility → Read & Speak (older iOS: Spoken Content) → Voices"
+                 : "Without an ElevenLabs key the free iPhone voice is used"))
         }
     }
 
@@ -399,12 +493,12 @@ struct SettingsView: View {
         Section {
             LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–") (build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "–"))")
             if let url = URL(string: "https://github.com/MoinMornhart/RayBanClaude") {
-                Link(destination: url) { Label("Project on GitHub", systemImage: "chevron.left.forwardslash.chevron.right") }
+                Link(destination: url) { SettingsActionLabel(title: "Project on GitHub", systemImage: "chevron.left.forwardslash.chevron.right") }
             }
         } header: {
             HUDLabel("About CLAUDIA")
         } footer: {
-            Text("Open source (MIT), fork of visionclaude. Unofficial – not affiliated with Meta, Ray-Ban/EssilorLuxottica or Anthropic.")
+            Text("Open source (MIT), fork of visionclaude. Unofficial, not affiliated with Meta, Ray-Ban/EssilorLuxottica or Anthropic")
         }
     }
 
@@ -421,6 +515,22 @@ struct SettingsView: View {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
             isTesting = false
+        }
+    }
+}
+
+// MARK: - Action rows
+
+/// Tappable row label with the icon in the theme accent too (List otherwise draws the icon in system blue)
+fileprivate struct SettingsActionLabel: View {
+    let title: String
+    let systemImage: String
+
+    var body: some View {
+        Label {
+            Text(title).foregroundStyle(Color.hudCyan)
+        } icon: {
+            Image(systemName: systemImage).foregroundStyle(Color.hudCyan)
         }
     }
 }
@@ -595,7 +705,7 @@ struct RayBanInstructionsView: View {
     @ViewBuilder
     private func linkRow(_ title: String, _ urlString: String) -> some View {
         if let url = URL(string: urlString) {
-            Link(destination: url) { Label(title, systemImage: "arrow.up.right.square") }
+            Link(destination: url) { SettingsActionLabel(title: title, systemImage: "arrow.up.right.square") }
         }
     }
 }

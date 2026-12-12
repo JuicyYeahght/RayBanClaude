@@ -3,6 +3,8 @@ import AVFoundation
 
 struct ContentView: View {
     @ObservedObject var viewModel: SessionViewModel
+    /// Colors are read statically, so the visual content is rebuilt (`.id`) when the theme changes
+    @ObservedObject private var theme = ThemeStore.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
     @State private var textInput = ""
@@ -10,7 +12,10 @@ struct ContentView: View {
     @State private var showQuickActions = false
 
     var body: some View {
+        // .id only on the content: the sheets and alert below stay put, so switching the theme
+        // in Settings does not dismiss the open Settings sheet
         layeredContent
+            .id(theme.id)
             .sheet(item: messageDraftBinding) { draft in
                 MessageComposeView(draft: draft) { viewModel.phoneActions.messageDraft = nil }
                     .ignoresSafeArea()
@@ -73,7 +78,13 @@ struct ContentView: View {
     private var mainColumn: some View {
         VStack(spacing: 0) {
             headerSection
-            Spacer()
+            if DemoMode.isActive {
+                // Demo: the "camera image" (rating plate) sits in the free space, never under chips or cards.
+                // Lowest priority so the header and the cards are sized first.
+                DemoPlateArea().layoutPriority(-1)
+            } else {
+                Spacer()
+            }
             cardsSection
             textInputBar.padding(.horizontal, 16).padding(.top, 8)
             bottomControls.padding(.vertical, 8)
@@ -101,7 +112,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             if !viewModel.transcript.isEmpty {
                 TranscriptView(messages: viewModel.transcript, fileRequest: viewModel.bridge.fileRequest)
-                    .frame(maxHeight: 300)
+                    .frame(maxHeight: transcriptMaxHeight)
                     .padding(.horizontal, 16)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -111,6 +122,13 @@ struct ContentView: View {
             promptCards
             bannerStack
         }
+    }
+
+    /// The transcript gets shorter while a follow-up question is open, so the card and the camera image both fit
+    private var transcriptMaxHeight: CGFloat {
+        let hasPrompt = viewModel.phoneActions.confirmation != nil || viewModel.pendingPermission != nil
+        if hasPrompt { return 128 }
+        return DemoMode.isActive ? 260 : 300
     }
 
     /// Follow-up questions: call/message/navigation and tool approvals
@@ -399,7 +417,7 @@ struct ContentView: View {
             Button { viewModel.sendCodeToChat(code) } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Color.hudBackground)
+                    .foregroundStyle(Color.hudOnAccent)
                     .frame(width: 32, height: 32)
                     .background(Color.hudCyan, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusSmall, style: .continuous))
             }
@@ -411,12 +429,21 @@ struct ContentView: View {
     }
 
     private func noticeBanner(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13, weight: .regular))
-            .foregroundStyle(Color.hudInk)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .hudPanel(radius: HUDMetrics.radiusControl)
+        let line = StatusLineIcon.split(text)
+        return HStack(spacing: 8) {
+            if let symbol = line.symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(Color.hudMuted)
+                    .accessibilityHidden(true)
+            }
+            Text(line.text)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(Color.hudInk)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .hudPanel(radius: HUDMetrics.radiusControl)
     }
 
     private func errorBanner(_ error: String) -> some View {
@@ -455,7 +482,7 @@ struct ContentView: View {
                 Button(action: sendTextInput) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color.hudBackground)
+                        .foregroundStyle(Color.hudOnAccent)
                         .frame(width: 32, height: 32)
                         .background(Color.hudCyan, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusSmall, style: .continuous))
                 }
@@ -533,6 +560,7 @@ struct ContentView: View {
                     .fill(micButtonColor)
                     .overlay(Circle().strokeBorder(micButtonIsAccent ? Color.clear : Color.hudLineStrong,
                                                    lineWidth: HUDMetrics.hairline))
+                    .hudThemeGlow(micButtonIsAccent ? .hudCyan : .clear)
                 if viewModel.isProcessing && viewModel.state == .thinking {
                     ProgressView().tint(micIconColor)
                 } else {
@@ -606,7 +634,7 @@ struct ContentView: View {
 
     /// Dark icon on the accent button, light one on graphite
     private var micIconColor: Color {
-        micButtonIsAccent ? .hudBackground : .hudInk
+        micButtonIsAccent ? .hudOnAccent : .hudInk
     }
 
     private var micButtonIcon: String {

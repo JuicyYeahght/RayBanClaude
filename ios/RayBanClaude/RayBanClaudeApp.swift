@@ -25,11 +25,22 @@ struct RayBanClaudeApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView(viewModel: viewModel)
-                .preferredColorScheme(.dark)
-                .tint(.hudCyan)
+            ThemedRoot(viewModel: viewModel)
                 // Pairing QR code (raybanclaude://pair?…) and callbacks from the Meta AI app
                 .onOpenURL { url in viewModel.handleIncomingURL(url) }
         }
+    }
+}
+
+/// Re-applies the theme-dependent tint whenever the theme changes. No `.id` here:
+/// ContentView owns the sheets and alerts and rebuilds only its own visual content.
+private struct ThemedRoot: View {
+    let viewModel: SessionViewModel
+    @ObservedObject private var theme = ThemeStore.shared
+
+    var body: some View {
+        ContentView(viewModel: viewModel)
+            .tint(.hudCyan)
+            .preferredColorScheme(.dark)
     }
 }

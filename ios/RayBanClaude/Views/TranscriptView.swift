@@ -35,12 +35,7 @@ struct MessageBubble: View {
     var body: some View {
         switch message.role {
         case .system:
-            Text(message.text)
-                .font(.system(size: 12))
-                .foregroundStyle(Color.hudFaint)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
+            systemLine
         case .user, .assistant:
             bubble
         }
@@ -48,7 +43,26 @@ struct MessageBubble: View {
 
     private var isUser: Bool { message.role == .user }
 
-    /// You on a raised surface, Claude on the plain surface – no per-speaker hue
+    /// Status line (timer set, photo sent …): an SF Symbol instead of the emoji the text starts with
+    private var systemLine: some View {
+        let line = StatusLineIcon.split(message.text)
+        return HStack(spacing: 6) {
+            if let symbol = line.symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(Color.hudMuted)
+                    .accessibilityHidden(true)
+            }
+            Text(line.text)
+                .font(.system(size: 12))
+                .foregroundStyle(Color.hudFaint)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+    }
+
+    /// You on a raised surface, CLAUDIA on the plain surface – no per-speaker hue
     private var fill: Color { isUser ? .hudRaised : .hudSurface }
 
     private var bubble: some View {
@@ -57,7 +71,7 @@ struct MessageBubble: View {
             if isUser { Spacer(minLength: 64) }
             VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
                 HStack(spacing: 4) {
-                    Text(isUser ? "You" : "Claude")
+                    Text(isUser ? "You" : "CLAUDIA")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Color.hudMuted)
                     if isUser && !message.delivered {
@@ -93,6 +107,38 @@ struct MessageBubble: View {
             .overlay(shape.strokeBorder(Color.hudLine, lineWidth: HUDMetrics.hairline))
             .clipShape(shape)
             if !isUser { Spacer(minLength: 64) }
+        }
+    }
+}
+
+/// Status texts from the view model start with an emoji ("\u{1F4F1} Timer …"). The UI shows an SF Symbol
+/// in its place (or nothing), so no emoji is ever used as an icon.
+enum StatusLineIcon {
+    /// Emoji (without the variation selector) → SF Symbol
+    private static let symbols: [String: String] = [
+        "\u{1F4F1}": "iphone",                        // mobile phone
+        "\u{1F4F8}": "camera",                        // camera with flash
+        "\u{1F508}": "speaker.wave.1",                // speaker
+        "\u{1F9E0}": "brain",                         // brain
+        "\u{2705}": "checkmark.circle",               // check mark button
+        "\u{26D4}": "xmark.circle",                   // no entry
+        "\u{26A0}": "exclamationmark.triangle",       // warning
+    ]
+
+    /// First scalar value that counts as a pictographic emoji (below are digits, #, ©, ® …)
+    private static let firstPictograph: UInt32 = 0x2190
+
+    /// Splits a leading emoji off the text and returns the matching SF Symbol (nil if none is known)
+    static func split(_ text: String) -> (symbol: String?, text: String) {
+        guard let first = text.first, isEmoji(first) else { return (nil, text) }
+        let key = String(first).replacingOccurrences(of: "\u{FE0F}", with: "")
+        let rest = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
+        return (symbols[key], rest)
+    }
+
+    private static func isEmoji(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            scalar.properties.isEmoji && scalar.value >= firstPictograph
         }
     }
 }

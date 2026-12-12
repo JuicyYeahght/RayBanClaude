@@ -16,7 +16,7 @@ struct MemoryView: View {
                 Section {
                     Toggle("Claude remembers things about you", isOn: $enabled)
                 } footer: {
-                    Text("Say \"Claudia, remember that my daughter's name is Mia\", or let Claude note what matters long-term on its own. \"Forget about …\" removes it. The list stays on this iPhone and is sent to Claude at the start of every conversation.")
+                    Text("Say \"Claudia, remember that my daughter's name is Mia\", or let Claude note what matters on its own. \"Forget about …\" removes it. The list stays on this iPhone and goes to Claude at the start of every conversation")
                 }
 
                 if enabled {
@@ -24,7 +24,11 @@ struct MemoryView: View {
                         Button {
                             showImport = true
                         } label: {
-                            Label("Import from the Claude app", systemImage: "square.and.arrow.down.on.square")
+                            Label {
+                                Text("Import from the Claude app").foregroundStyle(Color.hudCyan)
+                            } icon: {
+                                Image(systemName: "square.and.arrow.down.on.square").foregroundStyle(Color.hudCyan)
+                            }
                         }
                         HStack {
                             TextField("Add your own", text: $newFact)
@@ -112,7 +116,11 @@ struct MemoryImportView: View {
                         UIPasteboard.general.string = Self.prompt
                         copied = true
                     } label: {
-                        Label(copied ? "Copied" : "Copy question", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        Label {
+                            Text(copied ? "Copied" : "Copy question").foregroundStyle(Color.hudCyan)
+                        } icon: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc").foregroundStyle(Color.hudCyan)
+                        }
                     }
                     step(2, "Copy Claude's answer and paste it below")
                 } header: {
@@ -133,7 +141,7 @@ struct MemoryImportView: View {
                 } header: {
                     HUDLabel("Claude's answer")
                 } footer: {
-                    Text("Each line becomes an entry. Delete anything Claude shouldn't know – it all stays on this iPhone.")
+                    Text("Each line becomes an entry. Delete anything Claude shouldn't know; it all stays on this iPhone")
                 }
                 .hudSection()
             }
