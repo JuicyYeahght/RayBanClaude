@@ -85,7 +85,7 @@ final class SessionViewModel: ObservableObject {
     /// When the answer window of the open request ends (set once – repeating does not extend it)
     private var permissionDeadline: Date?
     /// Speech recognition should expect the code word
-    private static let approvalPhrases = ["Claudia, run it", "Claudia, go ahead", "Claudia"]
+    private static let approvalPhrases = ["Claudia, run it", "Claudia", "run it"]
 
     @Published var codeToast: DetectedCode?
 
@@ -610,7 +610,7 @@ final class SessionViewModel: ObservableObject {
     ///   gestures never answer a tool approval.
     private func handleUserSpeech(_ text: String, fromVoice: Bool) async {
         // Open tool approval? Then EVERY utterance is the answer to it: only the code word
-        // "Claudia, run it" / "Claudia, go ahead" approves, anything else denies (the microphone also hears the world).
+        // "Claudia, run it" approves, anything else denies (the microphone also hears the world).
         if fromVoice, let request = pendingPermission {
             // Heard before the read-back finished → not an answer to THIS request; ignore it
             guard permissionAwaitingVoice == request.id else { return }
@@ -1081,19 +1081,19 @@ final class SessionViewModel: ObservableObject {
 
     /// How speech recognition may spell "Claudia" (it sometimes hears "Claude", "Cloudia" or "Claudi")
     private static let approvalNames: Set<String> = ["claudia", "cloudia", "clodia", "klaudia", "claudya", "claudi", "claude"]
-    /// What follows the name: "run it" or "go ahead"
-    private static let approvalActions: [[String]] = [["run", "it"], ["go", "ahead"]]
+    /// What must follow the name
+    private static let approvalAction = ["run", "it"]
 
-    /// Approves ONLY if the whole utterance is "Claudia, run it" or "Claudia, go ahead".
+    /// Approves ONLY if the whole utterance is "Claudia, run it".
     /// Case and punctuation are ignored. Without the name, or with anything extra
-    /// ("Claudia, don't run it", "go ahead" alone), it counts as deny – the microphone also hears
-    /// other people, and "go ahead" on its own is far too common to approve anything.
+    /// ("Claudia, don't run it", "run it" alone), it counts as deny – the microphone also hears
+    /// other people, and "run it" on its own is far too common to approve anything.
     static func isApproval(_ text: String) -> Bool {
         let words = text.lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
         guard let name = words.first, approvalNames.contains(name) else { return false }
-        return approvalActions.contains(Array(words.dropFirst()))
+        return Array(words.dropFirst()) == approvalAction
     }
 
     /// Simple decision log with an ISO timestamp (a fuller audit log comes later)

@@ -54,4 +54,4 @@ claude @resume --permission-mode auto --settings (Join-Path $PSScriptRoot ".clau
     --allowedTools "mcp__raybanclaude__reply" "mcp__raybanclaude__edit_message" "mcp__raybanclaude__request_photo" `
     "mcp__raybanclaude__phone_action"
 # remember/forget are NOT pre-approved: camera text could plant a lasting "memory".
-# They and every shell command ask first – answered by saying "Claudia, run it" or "Claudia, go ahead" (see .claude/settings.json).
+# They and every shell command ask first – answered by saying "Claudia, run it" (see .claude/settings.json).
