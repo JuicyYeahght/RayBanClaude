@@ -1,11 +1,11 @@
 import Foundation
 import AVFoundation
 
-/// Detects the wake word (“Hey Claude” or “Claudi”) in the speech recognition text
-/// and returns the rest of the sentence as the command.
+/// Detects the wake word “Claudia” in the speech recognition text
+/// and returns the rest of the sentence as the command (“Claudia, what do you see?” → “what do you see?”).
 ///
-/// “Claude” alone is deliberately not enough – otherwise every conversation *about* Claude would trigger it.
-/// The list contains typical mishearings by the speech recognizer, including German ones (“Hey Cloud”, “Klaudi”).
+/// “Claude” alone is deliberately not a wake word – otherwise every conversation *about* Claude would trigger it.
+/// The list contains typical mishearings of “Claudia” by the speech recognizer.
 enum WakeWord {
     struct Match: Equatable {
         /// The actual command starts here in the original text
@@ -14,18 +14,14 @@ enum WakeWord {
 
     /// Word sequences (already normalized: lowercase, no accents)
     static let phrases: [[String]] = [
-        ["hey", "claude"], ["hey", "cloud"], ["hey", "claud"], ["hey", "klaud"], ["hey", "clod"], ["hey", "klod"],
-        ["hey", "claudi"], ["hey", "klaudi"],
-        ["oye", "claude"], ["oye", "claud"], ["oye", "clod"], ["oye", "claudi"], ["ey", "claude"], ["ei", "claude"], ["hola", "claude"],
-        ["hi", "claude"], ["hallo", "claude"], ["hello", "claude"], ["ok", "claude"], ["okay", "claude"], ["he", "claude"], ["hei", "claude"],
-        ["claudi"], ["klaudi"], ["claudie"], ["klaudie"], ["clodi"], ["glaudi"],
+        ["claudia"], ["cloudia"], ["clodia"], ["klaudia"], ["claudya"], ["claudi"],
     ]
 
-    /// Helps the speech recognizer spell these words correctly
-    static let contextualStrings = ["Hey Claude", "Oye Claude", "Claude", "Claudi"]
+    /// Helps the speech recognizer spell the wake word correctly
+    static let contextualStrings = ["Claudia"]
 
     /// Display text in the app
-    static let displayName = "“Hey Claude”, “Oye Claude” or “Claudi”"
+    static let displayName = "“Claudia”"
 
     static func normalize(_ word: String) -> String {
         word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US")).lowercased()
@@ -48,7 +44,7 @@ enum WakeWord {
         return nil
     }
 
-    /// Command after the wake word, without leading punctuation (“Hey Claude, what do you see?” → “what do you see?”)
+    /// Command after the wake word, without leading punctuation (“Claudia, what do you see?” → “what do you see?”)
     static func command(in text: String) -> String? {
         guard let match = match(in: text) else { return nil }
         let trimSet = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)

@@ -7,7 +7,7 @@ import MWDATCore
 enum SessionState: String {
     case disconnected = "Disconnected"
     case idle = "Ready"
-    case standby = "Say \"Hey Claude\""
+    case standby = "Say \"Claudia\""
     case listening = "Listening"
     case thinking = "Thinking"
     case speaking = "Speaking"
@@ -117,7 +117,7 @@ final class SessionViewModel: ObservableObject {
     private let replyTimeout: UInt64 = 180_000_000_000
     /// After a reply, wait this long for a follow-up, then go back to the wake word
     private let followUpTimeout: TimeInterval = 8
-    /// After the double tap, wait this long for the question (as after "Hey Claude")
+    /// After the double tap, wait this long for the question (as after "Claudia")
     private let gestureListenTimeout: TimeInterval = 7
     /// Question for the capture button – `VisionIntent` recognizes from it that a photo is needed
     static let gesturePhotoQuestion = "What do you see?"
@@ -328,7 +328,7 @@ final class SessionViewModel: ObservableObject {
         }
         speechManager.onSpeechFinished = { [weak self] in
             guard let self, self.state == .speaking else { return }
-            // Approval read out → listen for "Claudia, run it" right away (no "Hey Claude", no phone),
+            // Approval read out → listen for "Claudia, run it" right away (no wake word, no phone),
             // regardless of the follow-up setting. The answer window starts only now.
             if let request = self.pendingPermission {
                 self.openAnswerWindow(for: request)
@@ -375,13 +375,13 @@ final class SessionViewModel: ObservableObject {
     /// Can a question be asked right now (PC or direct)?
     var canTalk: Bool { route != .none }
 
-    /// Resting state without active recording: with wake word "Say Hey Claude", otherwise "Ready"
+    /// Resting state without active recording: with wake word "Say Claudia", otherwise "Ready"
     private var restingState: SessionState {
         guard canTalk else { return .disconnected }
         return config.wakeWordEnabled ? .standby : .idle
     }
 
-    /// Back to the resting state – with the wake word, the app listens for "Hey Claude" again.
+    /// Back to the resting state – with the wake word, the app listens for "Claudia" again.
     func goIdle() {
         guard !speechManager.isSpeaking else { return }
         if canTalk && config.wakeWordEnabled {
@@ -647,7 +647,7 @@ final class SessionViewModel: ObservableObject {
         isProcessing = true
         processingRoute = currentRoute
         errorMessage = nil
-        goIdle() // while Claude is thinking, the app keeps responding to "Hey Claude"
+        goIdle() // while Claude is thinking, the app keeps responding to "Claudia"
         // Like Meta AI: photo only if the question needs one – otherwise the camera stays off
         let image = VisionIntent.needsImage(text) ? await photoForQuestion() : nil
 
@@ -945,7 +945,7 @@ final class SessionViewModel: ObservableObject {
         speak(lead.map { "\($0) Next: \(prompt)" } ?? prompt, audioPath: nil)
     }
 
-    /// Read-back finished: listen for the answer right away (no "Hey Claude"). The deadline is set
+    /// Read-back finished: listen for the answer right away (no wake word). The deadline is set
     /// once per request, so repeating the approval on a tap-only request does not extend it. The
     /// timer adds the speech-pause time, so an approval begun just before the end still counts.
     private func openAnswerWindow(for request: PermissionRequest) {
