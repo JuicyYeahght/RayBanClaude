@@ -45,23 +45,24 @@ struct ContentView: View {
             gradients
             mainColumn
         }
-        .animation(.easeInOut(duration: 0.25), value: viewModel.transcript.count)
-        .animation(.easeInOut(duration: 0.2), value: viewModel.state)
-        .animation(.easeInOut(duration: 0.2), value: viewModel.errorMessage)
-        .animation(.easeInOut(duration: 0.2), value: viewModel.pendingPermission)
+        .animation(HUDMotion.enter, value: viewModel.transcript.count)
+        .animation(HUDMotion.ease(), value: viewModel.state)
+        .animation(HUDMotion.enter, value: viewModel.errorMessage)
+        .animation(HUDMotion.enter, value: viewModel.pendingPermission)
     }
 
+    /// Neutral legibility scrims over the camera image
     private var gradients: some View {
         ZStack {
             VStack {
                 Spacer()
                 LinearGradient(colors: [.clear, Color.hudBackground.opacity(0.65), Color.hudBackground.opacity(0.9)],
                                startPoint: .top, endPoint: .bottom)
-                    .frame(height: 460)
+                    .frame(height: 360)
             }
             VStack {
                 LinearGradient(colors: [Color.hudBackground.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 140)
+                    .frame(height: 128)
                 Spacer()
             }
         }
@@ -74,7 +75,7 @@ struct ContentView: View {
             headerSection
             Spacer()
             cardsSection
-            textInputBar.padding(.horizontal, 16).padding(.top, 10)
+            textInputBar.padding(.horizontal, 16).padding(.top, 8)
             bottomControls.padding(.vertical, 8)
         }
     }
@@ -82,13 +83,13 @@ struct ContentView: View {
     private var headerSection: some View {
         VStack(spacing: 0) {
             topBar.padding(.horizontal, 16).padding(.top, 4)
-            modeSelector.padding(.top, 6)
+            modeSelector.padding(.top, 8)
             if !viewModel.phoneActions.timers.isEmpty {
                 TimersBar(timers: viewModel.phoneActions.timers) { viewModel.phoneActions.cancel($0) }
-                    .padding(.top, 6)
+                    .padding(.top, 8)
             }
             if showQuickActions {
-                quickActionBar.padding(.top, 6).transition(.opacity)
+                quickActionBar.padding(.top, 8).transition(.opacity)
             }
             if !viewModel.canTalk && !viewModel.config.isConfigured && !viewModel.config.hasDirectKey {
                 pairingHint.padding(.horizontal, 16).padding(.top, 12)
@@ -101,7 +102,7 @@ struct ContentView: View {
             if !viewModel.transcript.isEmpty {
                 TranscriptView(messages: viewModel.transcript, fileRequest: viewModel.bridge.fileRequest)
                     .frame(maxHeight: 300)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if !viewModel.currentTranscription.isEmpty {
@@ -135,13 +136,13 @@ struct ContentView: View {
     private var bannerStack: some View {
         VStack(spacing: 0) {
             if let code = viewModel.codeToast {
-                codeToastBanner(code).padding(.horizontal, 16).padding(.top, 6)
+                codeToastBanner(code).padding(.horizontal, 16).padding(.top, 8)
             }
             if let notice = viewModel.notice {
-                noticeBanner(notice).padding(.horizontal, 16).padding(.top, 6)
+                noticeBanner(notice).padding(.horizontal, 16).padding(.top, 8)
             }
             if let error = viewModel.errorMessage {
-                errorBanner(error).padding(.horizontal, 16).padding(.top, 6)
+                errorBanner(error).padding(.horizontal, 16).padding(.top, 8)
             }
         }
     }
@@ -159,7 +160,7 @@ struct ContentView: View {
     private var pairingMessage: String {
         let host = viewModel.pendingPairing?.host ?? ""
         let port = viewModel.pendingPairing.map { String($0.port) } ?? ""
-        return "RayBan Claude will connect to \(host):\(port). Only confirm if you just scanned the QR code in your own dashboard."
+        return "CLAUDIA will connect to \(host):\(port). Only confirm if you just scanned the QR code in your own dashboard."
     }
 
     private func hideNoticeLater(_ notice: String?) {
@@ -209,7 +210,7 @@ struct ContentView: View {
                 .padding(.horizontal, 16)
             }
             .onChange(of: viewModel.modeManager.activeMode.id) { _, newId in
-                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(newId, anchor: .center) }
+                withAnimation(HUDMotion.enter) { proxy.scrollTo(newId, anchor: .center) }
             }
             .onAppear { proxy.scrollTo(viewModel.modeManager.activeMode.id, anchor: .center) }
         }
@@ -221,24 +222,22 @@ struct ContentView: View {
             haptic(.light)
             viewModel.modeManager.setActiveMode(mode)
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 8) {
                 Image(systemName: mode.icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isActive ? Color.hudInk : mode.swiftColor)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(isActive ? Color.hudCyan : Color.hudMuted)
                 Text(mode.name)
-                    .font(.hudMono(11, weight: .semibold))
-                    .textCase(.uppercase)
+                    .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                     .fixedSize()
             }
             .foregroundStyle(isActive ? Color.hudInk : Color.hudMuted)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(isActive ? mode.swiftColor.opacity(0.3) : Color.hudPanel,
-                        in: RoundedRectangle(cornerRadius: HUDMetrics.radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radius, style: .continuous)
-                .strokeBorder(isActive ? mode.swiftColor : Color.hudLine, lineWidth: HUDMetrics.hairline))
-            .shadow(color: isActive ? mode.swiftColor.opacity(0.6) : .clear, radius: 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(isActive ? Color.hudRaised : Color.hudPanel,
+                        in: RoundedRectangle(cornerRadius: HUDMetrics.radiusControl, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radiusControl, style: .continuous)
+                .strokeBorder(isActive ? Color.hudLineStrong : Color.hudLine, lineWidth: HUDMetrics.hairline))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Mode \(mode.name)\(isActive ? ", active" : "")")
@@ -252,13 +251,12 @@ struct ContentView: View {
                         haptic(.light)
                         Task { await viewModel.sendText(action) }
                     } label: {
-                        let color = viewModel.modeManager.activeMode.swiftColor
                         Text(action)
-                            .font(.hudMono(11, weight: .medium))
+                            .font(.system(size: 13, weight: .regular))
                             .foregroundStyle(Color.hudInk)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .hudPanel(border: color.opacity(0.6), tint: color)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .hudPanel(radius: HUDMetrics.radiusControl)
                     }
                     .buttonStyle(.plain)
                 }
@@ -268,9 +266,9 @@ struct ContentView: View {
     }
 
     private func showQuickActionsTemporarily() {
-        withAnimation { showQuickActions = true }
+        withAnimation(HUDMotion.enter) { showQuickActions = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-            withAnimation(.easeOut(duration: 0.5)) { showQuickActions = false }
+            withAnimation(HUDMotion.enter) { showQuickActions = false }
         }
     }
 
@@ -278,48 +276,47 @@ struct ContentView: View {
 
     private var topBar: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Circle()
                     .fill(routeColor)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: routeColor, radius: 4)
+                    .frame(width: 6, height: 6)
                 Image(systemName: routeIcon)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.hudCyan)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(Color.hudMuted)
                 Text(routeLabel)
-                    .font(.hudMono(11, weight: .semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.8)
+                    .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                     .fixedSize()
                 Image(systemName: viewModel.activeFrameSource.icon)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 14, weight: .regular))
                     .foregroundStyle(frameSourceColor)
                 if viewModel.activeFrameSource == .rayBan {
                     BatteryBadge(rayBanManager: viewModel.rayBanManager)
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .hudPanel(border: .hudLineStrong)
+            .hudPanel(radius: HUDMetrics.radiusControl)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(routeAccessibility)
 
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
+                if viewModel.state == .listening {
+                    // Signature: the recording light, only while the mic is open
+                    RecDot()
+                }
                 stateIcon
-                    .font(.system(size: 11, weight: .medium))
-                    .hudGlow(stateColor, radius: 4)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(stateIconColor)
                 Text(viewModel.state.rawValue)
-                    .font(.hudMono(11, weight: .semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.8)
+                    .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                     .fixedSize()
             }
             .foregroundStyle(stateColor)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .hudPanel(border: stateColor.opacity(0.5))
+            .hudPanel(radius: HUDMetrics.radiusControl)
 
             Spacer(minLength: 0)
 
@@ -327,12 +324,11 @@ struct ContentView: View {
                 haptic(.light)
                 showSettings = true
             } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Color.hudCyan)
-                    .hudGlow(radius: 4)
+                Image(systemName: "gearshape")
+                    .font(.system(size: HUDMetrics.icon, weight: .regular))
+                    .foregroundStyle(Color.hudMuted)
                     .frame(width: 36, height: 36)
-                    .hudPanel(border: .hudLineStrong)
+                    .hudPanel(radius: HUDMetrics.radiusControl)
             }
             .accessibilityLabel("Settings")
         }
@@ -342,22 +338,20 @@ struct ContentView: View {
     private var pairingHint: some View {
         HStack(spacing: 12) {
             Image(systemName: "qrcode.viewfinder")
-                .font(.system(size: 26))
+                .font(.system(size: 24, weight: .regular))
                 .foregroundStyle(Color.hudCyan)
-                .hudGlow()
             VStack(alignment: .leading, spacing: 4) {
                 Text("Pair with your PC")
-                    .font(.hudDisplay(14))
-                    .textCase(.uppercase)
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Color.hudInk)
-                Text("Start Claude on the PC, open the dashboard (localhost:18790) and scan the QR code with the iPhone camera.")
+                Text("Start Claude on the PC, open the dashboard (localhost:18790) and scan the QR code with the iPhone camera")
                     .font(.caption)
                     .foregroundStyle(Color.hudMuted)
             }
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .hudPanel(border: .hudLineStrong, glow: .hudGlow, accent: .hudCyan)
+        .hudPanel(border: .hudLineStrong)
     }
 
     // MARK: - Banner
@@ -365,94 +359,93 @@ struct ContentView: View {
     private var liveTranscriptionBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: "waveform")
-                .foregroundStyle(Color.hudCyan)
-                .hudGlow(radius: 4)
-                .symbolEffect(.variableColor.iterative, isActive: true)
+                .font(.system(size: HUDMetrics.icon, weight: .regular))
+                .foregroundStyle(Color.hudMuted)
+                // Moves only while the mic is actually live
+                .symbolEffect(.variableColor.iterative, isActive: viewModel.state == .listening)
             Text(viewModel.currentTranscription)
                 .font(.subheadline)
                 .foregroundStyle(Color.hudInk)
                 .lineLimit(2)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .hudPanel(border: .hudLineStrong, accent: .hudCyan)
+        .hudPanel()
     }
 
     private func codeToastBanner(_ code: DetectedCode) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "qrcode").foregroundStyle(Color.hudOK).hudGlow(.hudOK, radius: 4)
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 12) {
+            Image(systemName: "qrcode")
+                .font(.system(size: HUDMetrics.icon, weight: .regular))
+                .foregroundStyle(Color.hudMuted)
+            VStack(alignment: .leading, spacing: 4) {
                 Text(code.typeLabel)
-                    .font(.hudMono(10, weight: .bold))
-                    .tracking(1)
-                    .foregroundStyle(Color.hudOK.opacity(0.85))
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(Color.hudMuted)
                 Text(code.value).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.hudInk).lineLimit(2)
             }
             Spacer()
             Button { viewModel.copyCodeToClipboard(code) } label: {
                 Image(systemName: "doc.on.doc")
-                    .foregroundStyle(Color.hudOK)
-                    .frame(width: 30, height: 30)
-                    .hudPanel(border: Color.hudOK.opacity(0.5))
+                    .font(.system(size: HUDMetrics.icon, weight: .regular))
+                    .foregroundStyle(Color.hudInk)
+                    .frame(width: 32, height: 32)
+                    .background(Color.hudRaised, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusSmall, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radiusSmall, style: .continuous)
+                        .strokeBorder(Color.hudLineStrong, lineWidth: HUDMetrics.hairline))
             }
             .accessibilityLabel("Copy code")
             Button { viewModel.sendCodeToChat(code) } label: {
                 Image(systemName: "arrow.up")
-                    .font(.system(size: 14, weight: .bold))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Color.hudBackground)
-                    .frame(width: 30, height: 30)
-                    .background(Color.hudOK, in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
-                    .hudGlow(.hudOK)
+                    .frame(width: 32, height: 32)
+                    .background(Color.hudCyan, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusSmall, style: .continuous))
             }
             .accessibilityLabel("Send code to Claude")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .hudPanel(border: Color.hudOK.opacity(0.5), accent: .hudOK)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .hudPanel()
     }
 
     private func noticeBanner(_ text: String) -> some View {
         Text(text)
-            .font(.hudMono(11, weight: .medium))
+            .font(.system(size: 13, weight: .regular))
             .foregroundStyle(Color.hudInk)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .hudPanel(border: .hudLineStrong)
+            .hudPanel(radius: HUDMetrics.radiusControl)
     }
 
     private func errorBanner(_ error: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: HUDMetrics.icon, weight: .regular))
                 .foregroundStyle(Color.hudBad)
-                .hudGlow(.hudBad, radius: 4)
             Text(error).font(.caption).foregroundStyle(Color.hudInk).lineLimit(3)
             Spacer()
             Button { viewModel.errorMessage = nil } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Color.hudBad)
-                    .frame(width: 22, height: 22)
-                    .hudPanel(border: Color.hudBad.opacity(0.6))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.hudMuted)
+                    .frame(width: 24, height: 24)
+                    .background(Color.hudRaised, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusSmall, style: .continuous))
             }
             .accessibilityLabel("Dismiss message")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .hudPanel(border: .hudBad, glow: Color.hudBad.opacity(0.35), accent: .hudBad, tint: .hudBad)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .hudPanel(border: Color.hudBad.opacity(0.6))
     }
 
     // MARK: - Input
 
     private var textInputBar: some View {
         HStack(spacing: 8) {
-            Text("›")
-                .font(.hudMono(17, weight: .bold))
-                .foregroundStyle(Color.hudCyan)
-                .hudGlow(radius: 4)
-                .accessibilityHidden(true)
             TextField("Message", text: $textInput,
-                      prompt: Text("Message …").foregroundStyle(Color.hudMuted), axis: .vertical)
+                      prompt: Text("Message").foregroundStyle(Color.hudFaint), axis: .vertical)
                 .lineLimit(1...4)
                 .textFieldStyle(.plain)
                 .foregroundStyle(Color.hudInk)
@@ -461,17 +454,18 @@ struct ContentView: View {
             if !textInput.isEmpty {
                 Button(action: sendTextInput) {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Color.hudBackground)
-                        .frame(width: 30, height: 30)
-                        .background(Color.hudCyan, in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
-                        .hudGlow()
+                        .frame(width: 32, height: 32)
+                        .background(Color.hudCyan, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusSmall, style: .continuous))
                 }
                 .accessibilityLabel("Send")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .padding(.vertical, 8)
+        .frame(minHeight: 48)
         .hudPanel(border: .hudLineStrong)
     }
 
@@ -489,8 +483,8 @@ struct ContentView: View {
                 viewModel.resetConversation()
             } label: {
                 VStack(spacing: 4) {
-                    Image(systemName: "arrow.counterclockwise").font(.system(size: 18, weight: .medium))
-                    Text("New").font(.hudMono(10, weight: .semibold)).textCase(.uppercase).tracking(1)
+                    Image(systemName: "arrow.counterclockwise").font(.system(size: 20, weight: .regular))
+                    Text("New").font(.system(size: 12, weight: .regular))
                 }
                 .foregroundStyle(Color.hudMuted)
                 .frame(maxWidth: .infinity)
@@ -505,13 +499,10 @@ struct ContentView: View {
             } label: {
                 VStack(spacing: 4) {
                     Image(systemName: viewModel.activeFrameSource.icon)
-                        .font(.system(size: 18, weight: .medium))
+                        .font(.system(size: 20, weight: .regular))
                         .foregroundStyle(frameSourceColor)
-                        .hudGlow(frameSourceColor, radius: 4)
                     Text(viewModel.activeFrameSource.shortLabel)
-                        .font(.hudMono(10, weight: .semibold))
-                        .textCase(.uppercase)
-                        .tracking(1)
+                        .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(Color.hudMuted)
                 }
                 .frame(maxWidth: .infinity)
@@ -519,14 +510,13 @@ struct ContentView: View {
             .accessibilityLabel("Switch camera, currently \(viewModel.activeFrameSource.rawValue)")
         }
         .padding(.horizontal, 24)
-        // Room for the reactor rings around the microphone button
-        .padding(.vertical, 18)
+        // Room for the lens ring around the microphone button
+        .padding(.vertical, 20)
         .hudPanel(border: .hudLineStrong)
-        .overlay(HUDCorners(length: 10).stroke(Color.hudCyan.opacity(0.8), lineWidth: 1.5))
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
     }
 
-    /// Microphone button; in standby ("Say 'Claudia'") reactor rings rotate around it
+    /// Microphone button inside the lens ring; the ring turns only while CLAUDIA listens or thinks
     private var micButton: some View {
         Button {
             haptic(viewModel.state == .speaking ? .rigid : .medium)
@@ -540,15 +530,14 @@ struct ContentView: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(RadialGradient(colors: [micButtonColor, micButtonColor.opacity(0.55)],
-                                         center: .center, startRadius: 6, endRadius: 40))
-                    .overlay(Circle().strokeBorder(micButtonColor, lineWidth: 1.5))
-                    .shadow(color: micButtonColor.opacity(micIsDimmed ? 0 : 0.6), radius: 16)
+                    .fill(micButtonColor)
+                    .overlay(Circle().strokeBorder(micButtonIsAccent ? Color.clear : Color.hudLineStrong,
+                                                   lineWidth: HUDMetrics.hairline))
                 if viewModel.isProcessing && viewModel.state == .thinking {
                     ProgressView().tint(micIconColor)
                 } else {
                     Image(systemName: micButtonIcon)
-                        .font(.system(size: 26, weight: .semibold))
+                        .font(.system(size: 24, weight: .medium))
                         .foregroundStyle(micIconColor)
                         .contentTransition(.symbolEffect(.replace))
                 }
@@ -562,19 +551,13 @@ struct ContentView: View {
         .accessibilityLabel(micAccessibilityLabel)
     }
 
-    @ViewBuilder
+    /// Moment: the lens ring around the mic core, active while listening or thinking
     private var micHalo: some View {
-        switch viewModel.state {
-        case .standby:
-            ReactorRings(diameter: 112).transition(.opacity)
-        case .listening:
-            ListeningPulse(color: .hudBad)
-        default:
-            Circle()
-                .strokeBorder(Color.hudLineStrong, lineWidth: HUDMetrics.hairline)
-                .frame(width: 88, height: 88)
-                .allowsHitTesting(false)
-        }
+        LensRing(diameter: 104, active: micRingIsActive)
+    }
+
+    private var micRingIsActive: Bool {
+        viewModel.state == .listening || viewModel.state == .thinking || viewModel.isProcessing
     }
 
     // MARK: - Helpers
@@ -586,20 +569,18 @@ struct ContentView: View {
         case .idle: Image(systemName: "checkmark")
         case .standby: Image(systemName: "ear")
         case .listening: Image(systemName: "waveform")
-        case .thinking: Image(systemName: "brain")
+        case .thinking: Image(systemName: "ellipsis")
         case .speaking: Image(systemName: "speaker.wave.2.fill")
         }
     }
 
+    /// Status text stays neutral; only a real problem gets a color
     private var stateColor: Color {
-        switch viewModel.state {
-        case .disconnected: return .hudBad
-        case .idle: return .hudOK
-        case .standby: return .hudCyan
-        case .listening: return .hudBad
-        case .thinking: return .hudWarn
-        case .speaking: return .hudCyan
-        }
+        viewModel.state == .disconnected ? .hudBad : .hudInk
+    }
+
+    private var stateIconColor: Color {
+        viewModel.state == .disconnected ? .hudBad : .hudMuted
     }
 
     /// Without a connection the button is dimmed (tapping reconnects)
@@ -610,18 +591,22 @@ struct ContentView: View {
         }
     }
 
-    private var micButtonColor: Color {
+    /// The mic is the primary action: accent while it can be used, graphite while thinking or offline
+    private var micButtonIsAccent: Bool {
         switch viewModel.state {
-        case .listening: return .hudBad
-        case .thinking: return .hudGold
-        case .speaking: return .hudCyan
-        default: return micIsDimmed ? .hudLineStrong : .hudCyan
+        case .thinking: return false
+        case .listening, .speaking: return true
+        default: return !micIsDimmed
         }
     }
 
-    /// Night-blue icon on a glowing button, light one on a dimmed button
+    private var micButtonColor: Color {
+        micButtonIsAccent ? .hudCyan : .hudRaised
+    }
+
+    /// Dark icon on the accent button, light one on graphite
     private var micIconColor: Color {
-        micIsDimmed ? .hudInk : .hudBackground
+        micButtonIsAccent ? .hudBackground : .hudInk
     }
 
     private var micButtonIcon: String {
@@ -676,13 +661,12 @@ struct ContentView: View {
         }
     }
 
+    /// Camera icon: neutral, red only on a real error
     private var frameSourceColor: Color {
         switch viewModel.frameSourceStatus {
-        case .connected: return .hudOK
-        case .standby: return .hudOK.opacity(0.7)
-        case .connecting: return .hudWarn
+        case .connected, .standby, .connecting: return .hudMuted
         case .error: return .hudBad
-        case .disconnected: return .hudMuted
+        case .disconnected: return .hudFaint
         }
     }
 
@@ -698,26 +682,29 @@ struct PermissionCard: View {
     let answer: (Bool) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Claude wants to run \(request.toolName)", systemImage: "lock.shield.fill")
-                .font(.hudDisplay(13))
-                .textCase(.uppercase)
-                .foregroundStyle(Color.hudGold)
-                .hudGlow(.hudGold, radius: 4)
+        VStack(alignment: .leading, spacing: 12) {
+            Label {
+                Text("Claude wants to run \(request.toolName)").foregroundStyle(Color.hudInk)
+            } icon: {
+                Image(systemName: "lock.shield.fill").foregroundStyle(Color.hudWarn)
+            }
+            .font(.system(size: 15, weight: .medium))
             if !request.description.isEmpty {
                 Text(request.description).font(.caption).foregroundStyle(Color.hudInk)
             }
             if !request.inputPreview.isEmpty {
                 Text(request.inputPreview)
-                    .font(.hudMono(11, weight: .regular))
+                    .font(.hudMono(12))
                     .foregroundStyle(Color.hudInk)
                     .lineLimit(4)
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.hudBackground.opacity(0.7), in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
-                    .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radius).strokeBorder(Color.hudLine, lineWidth: HUDMetrics.hairline))
+                    .background(Color.hudBackground.opacity(0.7),
+                                in: RoundedRectangle(cornerRadius: HUDMetrics.radiusSmall, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radiusSmall, style: .continuous)
+                        .strokeBorder(Color.hudLine, lineWidth: HUDMetrics.hairline))
             }
-            HStack {
+            HStack(spacing: 8) {
                 Button(role: .destructive) { answer(false) } label: {
                     Label("Deny", systemImage: "xmark").frame(maxWidth: .infinity)
                 }
@@ -725,37 +712,12 @@ struct PermissionCard: View {
                 Button { answer(true) } label: {
                     Label("Allow", systemImage: "checkmark").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(HUDButtonStyle(color: .hudOK, filled: true))
+                .buttonStyle(HUDButtonStyle(filled: true))
             }
-            Text("Or just say \"Yes\" or \"No\".").font(.hudMono(10)).foregroundStyle(Color.hudMuted)
+            Text("Or just say \"Yes\" or \"No\"").font(.system(size: 12)).foregroundStyle(Color.hudMuted)
         }
-        .padding(14)
-        .hudPanel(border: Color.hudGold.opacity(0.7), glow: Color.hudGold.opacity(0.3), accent: .hudGold, tint: .hudGold)
-    }
-}
-
-// MARK: - Microphone is listening
-
-/// Pulsing ring while the microphone is open (stands still with "Reduce Motion")
-struct ListeningPulse: View {
-    let color: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
-
-    var body: some View {
-        Circle()
-            .stroke(color.opacity(0.5), lineWidth: 3)
-            .frame(width: 84, height: 84)
-            .scaleEffect(pulse ? 1.25 : 1.0)
-            .opacity(pulse ? 0 : 1)
-            .shadow(color: color, radius: 6)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .onAppear {
-                guard !reduceMotion else { return }
-                pulse = false
-                withAnimation(.easeOut(duration: 1.2).repeatForever(autoreverses: false)) { pulse = true }
-            }
+        .padding(16)
+        .hudPanel(border: .hudLineStrong)
     }
 }
 
@@ -795,27 +757,31 @@ struct RayBanLayer: View {
             RayBanVideoView(rayBanManager: rayBanManager)
             if rayBanManager.latestImage == nil {
                 HUDBackdrop()
-                VStack(spacing: 18) {
+                VStack(spacing: 16) {
                     lens
                     if status == .standby && isConnected {
                         HUDLabel("Camera off")
-                        Text("The glasses only take a photo on demand – when you show or ask something (\"What is that?\").")
+                        Text("The glasses only take a photo on demand – when you show or ask something (\"What is that?\")")
                             .font(.subheadline)
                             .foregroundStyle(Color.hudMuted)
                             .multilineTextAlignment(.center)
                     } else if status.isConnected {
-                        ProgressView().tint(.hudCyan)
-                        HUDLabel("Receiving image from the glasses …")
+                        ProgressView().tint(.hudMuted)
+                        HStack(spacing: 8) {
+                            // Signature: the recording light while the camera is capturing
+                            RecDot()
+                            HUDLabel("Receiving image from the glasses")
+                        }
                     } else {
                         Text(isConnected ? status.label : "Connect to the PC first")
-                            .font(.hudMono(13))
+                            .font(.system(size: 15, weight: .regular))
                             .foregroundStyle(Color.hudMuted)
                             .multilineTextAlignment(.center)
                     }
                 }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, 24)
                 .padding(.vertical, 32)
-                .overlay(HUDCorners(length: 18).stroke(Color.hudCyan.opacity(0.7), lineWidth: 2))
+                .overlay(HUDCorners(length: 16).stroke(Color.hudMuted, lineWidth: 1.5))
                 .padding(.horizontal, 32)
                 .accessibilityElement(children: .combine)
             }
@@ -826,16 +792,13 @@ struct RayBanLayer: View {
     private var lens: some View {
         ZStack {
             Circle()
-                .fill(RadialGradient(colors: [Color.hudGlow, .clear], center: .center, startRadius: 0, endRadius: 64))
-            Circle()
                 .strokeBorder(Color.hudLineStrong, lineWidth: HUDMetrics.hairline)
             Circle()
-                .stroke(Color.hudRing, style: StrokeStyle(lineWidth: HUDMetrics.hairline, dash: [3, 4]))
-                .padding(10)
+                .stroke(Color.hudLine, style: StrokeStyle(lineWidth: HUDMetrics.hairline, dash: [3, 4]))
+                .padding(12)
             Image(systemName: "eyeglasses")
-                .font(.system(size: 46, weight: .thin))
-                .foregroundStyle(Color.hudCyan)
-                .hudGlow(radius: 10)
+                .font(.system(size: 44, weight: .thin))
+                .foregroundStyle(Color.hudMuted)
         }
         .frame(width: 128, height: 128)
         .accessibilityHidden(true)
@@ -847,9 +810,10 @@ struct BatteryBadge: View {
 
     var body: some View {
         if let battery = rayBanManager.batteryLevel {
-            Text("\(battery) %")
-                .font(.hudMono(11, weight: .medium))
-                .foregroundStyle(battery < 15 ? Color.hudBad : Color.hudInk)
+            Text("\(battery)%")
+                .font(.hudMono(12))
+                .monospacedDigit()
+                .foregroundStyle(battery < 15 ? Color.hudBad : Color.hudMuted)
                 .accessibilityLabel("Glasses battery \(battery) percent")
         }
     }
@@ -885,21 +849,26 @@ struct TimersBar: View {
             HStack(spacing: 8) {
                 ForEach(timers) { timer in
                     Button { onCancel(timer) } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: timer.isAlarm ? "alarm.fill" : "timer")
-                            Text(timer.label).lineLimit(1)
+                        HStack(spacing: 8) {
+                            Image(systemName: timer.isAlarm ? "alarm" : "timer")
+                                .font(.system(size: 14, weight: .regular))
+                                .foregroundStyle(Color.hudMuted)
+                            Text(timer.label)
+                                .font(.system(size: 13, weight: .regular))
+                                .lineLimit(1)
                             TimelineView(.periodic(from: .now, by: 1)) { context in
                                 Text(Self.remaining(until: timer.fireDate, now: context.date, isAlarm: timer.isAlarm))
+                                    .font(.hudMono(13, weight: .medium))
                                     .monospacedDigit()
                             }
-                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).opacity(0.6)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Color.hudFaint)
                         }
-                        .font(.hudMono(12, weight: .semibold))
-                        .textCase(.uppercase)
-                        .foregroundStyle(Color.hudGold)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .hudPanel(border: Color.hudGold.opacity(0.7), glow: Color.hudGold.opacity(0.25), tint: .hudGold)
+                        .foregroundStyle(Color.hudInk)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .hudPanel(radius: HUDMetrics.radiusControl)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(timer.isAlarm ? "Alarm" : "Timer") \(timer.label), tap to delete")
@@ -936,12 +905,13 @@ struct ActionConfirmationCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(confirmation.title, systemImage: icon)
-                .font(.hudDisplay(14))
-                .textCase(.uppercase)
-                .foregroundStyle(Color.hudOK)
-                .hudGlow(.hudOK, radius: 4)
+        VStack(alignment: .leading, spacing: 12) {
+            Label {
+                Text(confirmation.title).foregroundStyle(Color.hudInk)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(Color.hudMuted)
+            }
+            .font(.system(size: 15, weight: .medium))
             if case .message(let text) = confirmation.kind {
                 Text("“\(text)”").font(.caption).foregroundStyle(Color.hudInk).lineLimit(3)
             }
@@ -949,17 +919,17 @@ struct ActionConfirmationCard: View {
                 Button { onSelect(option) } label: {
                     Label(option.label, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(HUDButtonStyle(color: .hudOK, filled: true))
+                .buttonStyle(HUDButtonStyle(filled: true))
             }
             Button(role: .cancel, action: onCancel) {
                 Text("Cancel").frame(maxWidth: .infinity)
             }
             .buttonStyle(HUDButtonStyle(color: .hudMuted))
             if confirmation.options.count == 1 {
-                Text("Or just say \"Yes\" or \"No\".").font(.hudMono(10)).foregroundStyle(Color.hudMuted)
+                Text("Or just say \"Yes\" or \"No\"").font(.system(size: 12)).foregroundStyle(Color.hudMuted)
             }
         }
-        .padding(14)
-        .hudPanel(border: Color.hudOK.opacity(0.7), glow: Color.hudOK.opacity(0.25), accent: .hudOK, tint: .hudOK)
+        .padding(16)
+        .hudPanel(border: .hudLineStrong)
     }
 }
