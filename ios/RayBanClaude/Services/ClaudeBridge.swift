@@ -20,7 +20,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
     @Published private(set) var state: ConnectionState = .disconnected
     /// Connected via Tailscale – with Tailscale-only this is true whenever the app is connected
     @Published private(set) var isRemote = false
-    /// Voice engine the PC uses for reply audio ("kokoro", "elevenlabs"; empty = none, the iPhone speaks)
+    /// Voice engine the PC uses for reply audio ("maya", "kokoro", "elevenlabs"; empty = none, the iPhone speaks)
     private(set) var pcVoiceEngine = ""
     var isConnected: Bool { state == .connected }
 

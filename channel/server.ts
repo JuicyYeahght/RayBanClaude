@@ -57,7 +57,7 @@ const ATTACH_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '
 
 const MIME: Readonly<Record<string, string>> = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp',
-  '.heic': 'image/heic', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.mp4': 'video/mp4', '.pdf': 'application/pdf',
+  '.heic': 'image/heic', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.mp4': 'video/mp4', '.pdf': 'application/pdf',
   '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8',
 }
 const DEFAULT_MIME = 'application/octet-stream'
@@ -117,8 +117,42 @@ readEnvFile().forEach((value, key) => {
 
 const PORT = parsePort(process.env.RAYBANCLAUDE_PORT, C.DEFAULT_PORT)
 /** Which engine makes reply audio – the app shows it as the voice source ('' = none, the iPhone speaks) */
-type TtsEngine = '' | 'elevenlabs' | 'kokoro'
-const ttsEngine = (): TtsEngine => (tts.key ? 'elevenlabs' : '')
+type TtsEngine = '' | 'elevenlabs' | 'kokoro' | 'maya'
+// Maya1 first (free, local; replies up to MAYA_MAX_CHARS), then Kokoro (free, local), then ElevenLabs if a key is set, otherwise the iPhone speaks
+const ttsEngine = (): TtsEngine => (maya.up ? 'maya' : kokoro.up ? 'kokoro' : tts.key ? 'elevenlabs' : '')
+
+/** Local Kokoro voice server – only loopback addresses are accepted, so reply text stays on the PC */
+const kokoro = {
+  url: RX.LOOPBACK_URL.test(process.env.CLAUDIA_KOKORO_URL ?? '') ? process.env.CLAUDIA_KOKORO_URL ?? '' : C.KOKORO_DEFAULT_URL,
+  voice: RX.KOKORO_VOICE.test(process.env.CLAUDIA_KOKORO_VOICE ?? '') ? process.env.CLAUDIA_KOKORO_VOICE ?? '' : C.KOKORO_DEFAULT_VOICE,
+  up: false,
+}
+
+async function checkKokoro(): Promise<void> {
+  const wasUp = kokoro.up
+  kokoro.up = await fetch(`${kokoro.url}/health`, { signal: AbortSignal.timeout(C.KOKORO_HEALTH_TIMEOUT_MS) })
+    .then(r => r.ok)
+    .catch(() => false)
+  if (kokoro.up !== wasUp) log(kokoro.up ? `🔊 Kokoro voice ready (${kokoro.voice})` : '🔇 Kokoro voice offline – iPhone voice is used')
+}
+void checkKokoro()
+setInterval(() => void checkKokoro(), C.KOKORO_HEALTH_INTERVAL_MS).unref()
+
+/** Local Maya1 voice server – loopback only, like Kokoro */
+const maya = {
+  url: RX.LOOPBACK_URL.test(process.env.CLAUDIA_MAYA_URL ?? '') ? process.env.CLAUDIA_MAYA_URL ?? '' : C.MAYA_DEFAULT_URL,
+  up: false,
+}
+
+async function checkMaya(): Promise<void> {
+  const wasUp = maya.up
+  maya.up = await fetch(`${maya.url}/health`, { signal: AbortSignal.timeout(C.KOKORO_HEALTH_TIMEOUT_MS) })
+    .then(r => r.ok)
+    .catch(() => false)
+  if (maya.up !== wasUp) log(maya.up ? '🔊 Maya1 voice ready' : '🔇 Maya1 voice offline – Kokoro is used')
+}
+void checkMaya()
+setInterval(() => void checkMaya(), C.KOKORO_HEALTH_INTERVAL_MS).unref()
 
 const tts = {
   key: process.env.ELEVENLABS_API_KEY ?? '',
@@ -346,8 +380,61 @@ pruneHistory(HISTORY_DIR)
 setInterval(() => pruneHistory(HISTORY_DIR), C.MS_PER_HOUR).unref()
 setInterval(cleanupOldFiles, C.MS_PER_HOUR).unref()
 
-// ── ElevenLabs TTS (optional, paid – without a key the app speaks by itself, free of charge) ──
+function saveTtsAudio(data: ArrayBuffer, ext: '.mp3' | '.wav'): string {
+  mkdirSync(OUTBOX_DIR, { recursive: true })
+  const name = `tts-${Date.now()}-${randomBytes(C.RANDOM_SUFFIX_BYTES).toString('hex')}${ext}`
+  writeFileSync(join(OUTBOX_DIR, name), Buffer.from(data))
+  return `/files/${name}`
+}
+
+// ── Kokoro TTS (free, local) ─────────────────────────────────────────────────
+async function generateKokoro(text: string): Promise<string | undefined> {
+  try {
+    const resp = await fetch(`${kokoro.url}/speak`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text.slice(0, C.MAX_TTS_CHARS), voice: kokoro.voice }),
+      signal: AbortSignal.timeout(C.TTS_TIMEOUT_MS),
+    })
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+    return saveTtsAudio(await resp.arrayBuffer(), '.wav')
+  } catch (e) {
+    kokoro.up = false // next health check decides when to try again
+    log(`Kokoro error: ${errorText(e)} – falling back`)
+    logActivity({ direction: 'out', source: 'audio', text: `🔇 Kokoro failed (${errorText(e)}) – fallback voice` })
+    return undefined
+  }
+}
+
+// ── Maya1 TTS (free, local, main voice) ─────────────────────────────────────
+async function generateMaya(text: string): Promise<string | undefined> {
+  try {
+    const resp = await fetch(`${maya.url}/speak`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(C.MAYA_TIMEOUT_MS),
+    })
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+    return saveTtsAudio(await resp.arrayBuffer(), '.wav')
+  } catch (e) {
+    maya.up = false // next health check decides when to try again, so a stuck Maya doesn't cost 30 s per reply
+    log(`Maya1 error: ${errorText(e)} – falling back to Kokoro`)
+    logActivity({ direction: 'out', source: 'audio', text: `🔇 Maya1 failed (${errorText(e)}) – Kokoro voice` })
+    return undefined
+  }
+}
+
+/** Reply audio: Maya1 for replies up to MAYA_MAX_CHARS, else Kokoro, else ElevenLabs if configured, else none (the iPhone speaks). */
 async function generateTTS(text: string): Promise<string | undefined> {
+  const short = text.length <= C.MAYA_MAX_CHARS
+  const fromMaya = maya.up && short ? await generateMaya(text) : undefined
+  const fromKokoro = fromMaya ?? (kokoro.up ? await generateKokoro(text) : undefined)
+  return fromKokoro ?? generateElevenLabs(text)
+}
+
+// ── ElevenLabs TTS (optional, paid – without a key the app speaks by itself, free of charge) ──
+async function generateElevenLabs(text: string): Promise<string | undefined> {
   if (!tts.key) return undefined
   try {
     const resp = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(tts.voice)}`, {
@@ -365,10 +452,7 @@ async function generateTTS(text: string): Promise<string | undefined> {
       logActivity({ direction: 'out', source: 'audio', text: `🔇 ElevenLabs failed (HTTP ${resp.status}) – the app uses the iPhone voice` })
       return undefined
     }
-    mkdirSync(OUTBOX_DIR, { recursive: true })
-    const name = `tts-${Date.now()}-${randomBytes(C.RANDOM_SUFFIX_BYTES).toString('hex')}.mp3`
-    writeFileSync(join(OUTBOX_DIR, name), Buffer.from(await resp.arrayBuffer()))
-    return `/files/${name}`
+    return saveTtsAudio(await resp.arrayBuffer(), '.mp3')
   } catch (e) {
     log(`TTS error: ${errorText(e)} – the app uses the iPhone voice instead`)
     logActivity({ direction: 'out', source: 'audio', text: `🔇 ElevenLabs failed (${errorText(e)}) – the app uses the iPhone voice` })

@@ -90,6 +90,19 @@ export const ELEVENLABS_DEFAULT_VOICE = 'XB0fDUnXU5powFXDhCwa' // Charlotte
 export const ELEVENLABS_STABILITY = 0.5
 export const ELEVENLABS_SIMILARITY = 0.75
 
+// ── Kokoro (optional, free, local voice server on 127.0.0.1 – see CLAUDIA/kokoro) ──
+export const KOKORO_DEFAULT_URL = 'http://127.0.0.1:8880'
+export const KOKORO_DEFAULT_VOICE = 'af_claudia' // CLAUDIA's blend (Heart 50 / Nicole 35 / Bella 15, 120% speed), defined in kokoro_server.py
+export const KOKORO_HEALTH_TIMEOUT_MS = 1_500
+export const KOKORO_HEALTH_INTERVAL_MS = 30_000
+
+// ── Maya1 (optional, free, local – main voice; Kokoro is the fast backup – see CLAUDIA/maya1) ──
+export const MAYA_DEFAULT_URL = 'http://127.0.0.1:8890'
+// Measured on the RTX 4070 Ti (Q6): ~1.5× real time, wait ≈ 0.65 × speech length (41 chars → 3.8 s, 78 chars → 6.9 s).
+// Only replies up to this length use Maya1 (≤ ~13 s wait); longer ones go straight to Kokoro (~1.5 s).
+export const MAYA_MAX_CHARS = 200
+export const MAYA_TIMEOUT_MS = 30_000
+
 // ── Image formats (magic bytes) ──────────────────────────────────────────────
 export const JPEG_MAGIC_HEX = 'ffd8ff'
 export const PNG_MAGIC_HEX = '89504e47'

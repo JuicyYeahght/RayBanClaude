@@ -48,6 +48,15 @@ export const FILE_NAME = /^[A-Za-z0-9._-]{1,100}$/
 // https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9_-%5D%7B20%2C128%7D%24&flags=m&testString=sk_0123456789abcdef01234567%0Amein%20key%0Azu-kurz
 export const ELEVENLABS_KEY = /^[A-Za-z0-9_-]{20,128}$/
 
+// Local voice server address – loopback only, so reply text never leaves the PC. Matches: "http://127.0.0.1:8880", "http://localhost:8880"; rejects: "http://192.168.1.5:8880", "https://example.com".
+// https://regex101.com/?flavor=javascript&regex=%5Ehttp%3A%5C%2F%5C%2F%28127%5C.0%5C.0%5C.1%7Clocalhost%29%3A%5Cd%7B1%2C5%7D%24&flags=m&testString=http%3A%2F%2F127.0.0.1%3A8880%0Ahttp%3A%2F%2Flocalhost%3A8880%0Ahttp%3A%2F%2F192.168.1.5%3A8880%0Ahttps%3A%2F%2Fexample.com
+export const LOOPBACK_URL = /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}$/
+
+// (LOOPBACK_URL is also used for the Maya1 address.)
+// Kokoro voice name. Matches: "af_heart", "bm_george"; rejects: "../evil", "AF_HEART".
+// https://regex101.com/?flavor=javascript&regex=%5E%5Ba-z%5D%7B2%7D_%5Ba-z%5D%7B2%2C12%7D%24&flags=m&testString=af_heart%0Abm_george%0A..%2Fevil%0AAF_HEART
+export const KOKORO_VOICE = /^[a-z]{2}_[a-z]{2,12}$/
+
 // ElevenLabs voice ID: 10–40 letters/digits. Matches: "XB0fDUnXU5powFXDhCwa"; rejects: "stimme-1".
 // https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9%5D%7B10%2C40%7D%24&flags=m&testString=XB0fDUnXU5powFXDhCwa%0Astimme-1
 export const VOICE_ID = /^[A-Za-z0-9]{10,40}$/

@@ -45,7 +45,7 @@ final class SessionViewModel: ObservableObject {
 
     /// Connected via Tailscale (away) instead of the home Wi-Fi
     @Published private(set) var viaTailscale = false
-    /// Voice engine the PC reports for reply audio ("kokoro", "elevenlabs"; empty = none)
+    /// Voice engine the PC reports for reply audio ("maya", "kokoro", "elevenlabs"; empty = none)
     @Published private(set) var pcVoiceEngine = ""
     /// Where the last spoken reply came from, e.g. "iPhone (iOS) – Ava – Premium (en-US)" or "PC – Kokoro"
     @Published private(set) var lastVoiceSource = ""
@@ -856,7 +856,7 @@ final class SessionViewModel: ObservableObject {
 
     /// "PC – Kokoro"
     var pcVoiceLabel: String {
-        let names = ["kokoro": "Kokoro", "elevenlabs": "ElevenLabs"]
+        let names = ["maya": "Maya1", "kokoro": "Kokoro", "elevenlabs": "ElevenLabs"]
         return "PC – " + (names[pcVoiceEngine] ?? "PC voice")
     }
 
