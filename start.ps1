@@ -48,6 +48,10 @@ if (-not $Neu -and (Test-Path (Join-Path $sessionDir '*.jsonl'))) {
 # Only RayBan Claude's own tools are pre-approved – everything else still asks
 # (on request, right on the phone via permission relay). Calls, messages and navigation
 # are always confirmed by the user on the iPhone anyway.
-claude @resume --dangerously-load-development-channels server:raybanclaude `
+# CLAUDIA Phase 4: auto mode + hard rules live in claudia-session.json (project settings can't set them).
+claude @resume --permission-mode auto --settings (Join-Path $PSScriptRoot ".claude\claudia-session.json") `
+    --dangerously-load-development-channels server:raybanclaude `
     --allowedTools "mcp__raybanclaude__reply" "mcp__raybanclaude__edit_message" "mcp__raybanclaude__request_photo" `
-    "mcp__raybanclaude__phone_action" "mcp__raybanclaude__remember" "mcp__raybanclaude__forget"
+    "mcp__raybanclaude__phone_action"
+# remember/forget are NOT pre-approved: camera text could plant a lasting "memory".
+# They and every shell command ask first – answered by saying "Claudia, run it" or "Claudia, go ahead" (see .claude/settings.json).

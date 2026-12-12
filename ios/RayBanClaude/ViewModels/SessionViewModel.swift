@@ -61,13 +61,31 @@ final class SessionViewModel: ObservableObject {
             if pendingPermission?.id != oldValue?.id {
                 permissionTimer?.cancel()
                 permissionTimer = nil
+                permissionAwaitingVoice = nil
+                permissionDeadline = nil
             }
         }
     }
     /// Auto-deny timer for the open tool approval (see `permissionAnswerTimeout`)
     private var permissionTimer: Task<Void, Never>?
-    /// Without a spoken/tapped answer, a tool approval is denied after this time (20 s)
-    private let permissionAnswerTimeout: UInt64 = 20_000_000_000
+    /// Without a spoken/tapped answer, a tool approval is denied this long AFTER the prompt
+    /// has been read out (20 s) – the read-back itself no longer eats into the answer time.
+    private let permissionAnswerTimeout: TimeInterval = 20
+    /// Safety cap if the read-back never reports "finished" (TTS error): deny after this long
+    private let permissionSpeechCap: TimeInterval = 60
+    /// Requests that need a phone tap (sending messages) wait this long for the tap
+    private let permissionTapTimeout: TimeInterval = 60
+    /// Further approvals that arrived while one was open – answered one after another
+    private var permissionQueue: [PermissionRequest] = []
+    /// More than this many waiting approvals → the extra ones are denied (no endless approval chains)
+    private let maxQueuedPermissions = 3
+    /// ID of the request whose read-back has finished – only then can a spoken answer count for it
+    /// (an approval said while a newer prompt is still playing must not approve that newer one)
+    private var permissionAwaitingVoice: String?
+    /// When the answer window of the open request ends (set once – repeating does not extend it)
+    private var permissionDeadline: Date?
+    /// Speech recognition should expect the code word
+    private static let approvalPhrases = ["Claudia, run it", "Claudia, go ahead", "Claudia"]
 
     @Published var codeToast: DetectedCode?
 
@@ -245,7 +263,9 @@ final class SessionViewModel: ObservableObject {
             fallthrough
         case .disconnected, .connecting:
             if processingRoute == .pc { finishProcessing() }
+            // Can't answer without the PC; Claude Code keeps the prompt in its terminal.
             pendingPermission = nil
+            permissionQueue.removeAll()
             if route == .direct {
                 activateDirect()
             } else if state != .disconnected {
@@ -279,7 +299,12 @@ final class SessionViewModel: ObservableObject {
         }
         bridge.onPermissionRequest = { [weak self] request in self?.handlePermissionRequest(request) }
         bridge.onPermissionResolved = { [weak self] id in
-            if self?.pendingPermission?.id == id { self?.pendingPermission = nil }
+            guard let self else { return }
+            self.permissionQueue.removeAll { $0.id == id }
+            if self.pendingPermission?.id == id {
+                self.pendingPermission = nil
+                self.presentNextPermission()
+            }
         }
         bridge.onPhoneAction = { [weak self] action in
             Task { await self?.handlePhoneAction(action) }
@@ -292,7 +317,7 @@ final class SessionViewModel: ObservableObject {
 
     private func setupSpeechCallbacks() {
         speechManager.onSpeechPause = { [weak self] text in
-            Task { await self?.handleUserSpeech(text) }
+            Task { await self?.handleUserSpeech(text, fromVoice: true) }
         }
         speechManager.onVoiceNote = { [weak self] note in
             self?.transcript.append(TranscriptMessage(role: .system, text: "🔈 [build \(Self.buildNumber)] \(note)"))
@@ -303,6 +328,12 @@ final class SessionViewModel: ObservableObject {
         }
         speechManager.onSpeechFinished = { [weak self] in
             guard let self, self.state == .speaking else { return }
+            // Approval read out → listen for "Claudia, run it" right away (no "Hey Claude", no phone),
+            // regardless of the follow-up setting. The answer window starts only now.
+            if let request = self.pendingPermission {
+                self.openAnswerWindow(for: request)
+                return
+            }
             // canTalk instead of isConnected – otherwise there was never a follow-up without a PC (direct)
             if self.config.autoListen && self.canTalk {
                 // Wait briefly for a follow-up – with the wake word, return to standby afterwards
@@ -523,9 +554,9 @@ final class SessionViewModel: ObservableObject {
         }
     }
 
-    func startListening(noSpeechTimeout: TimeInterval? = nil) {
+    func startListening(noSpeechTimeout: TimeInterval? = nil, extraPhrases: [String] = []) {
         do {
-            try speechManager.startListening(mode: .command, noSpeechTimeout: noSpeechTimeout)
+            try speechManager.startListening(mode: .command, noSpeechTimeout: noSpeechTimeout, extraPhrases: extraPhrases)
             state = .listening
             errorMessage = nil
         } catch {
@@ -572,15 +603,24 @@ final class SessionViewModel: ObservableObject {
     func sendText(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        await handleUserSpeech(trimmed)
+        await handleUserSpeech(trimmed, fromVoice: false)
     }
 
-    private func handleUserSpeech(_ text: String) async {
+    /// - Parameter fromVoice: true only for speech from the microphone. Typed text, QR scans and
+    ///   gestures never answer a tool approval.
+    private func handleUserSpeech(_ text: String, fromVoice: Bool) async {
         // Open tool approval? Then EVERY utterance is the answer to it: only the code word
-        // "greenlight" approves, anything else denies (the microphone also hears the world).
-        if let request = pendingPermission {
-            await answerPermission(request, allow: Self.isGreenlight(text))
-            goIdle()
+        // "Claudia, run it" / "Claudia, go ahead" approves, anything else denies (the microphone also hears the world).
+        if fromVoice, let request = pendingPermission {
+            // Heard before the read-back finished → not an answer to THIS request; ignore it
+            guard permissionAwaitingVoice == request.id else { return }
+            if Self.requiresTap(request) && Self.isApproval(text) {
+                // Sending messages: voice may deny, but approving needs a tap on the phone
+                speak("That one needs a tap on your phone.", audioPath: nil)
+                return
+            }
+            await answerPermission(request, allow: Self.isApproval(text))
+            if pendingPermission == nil { goIdle() }
             return
         }
         if let confirmation = phoneActions.confirmation, confirmation.options.count == 1, let yes = Self.interpretYesNo(text) {
@@ -876,18 +916,72 @@ final class SessionViewModel: ObservableObject {
     // MARK: - Approvals (permission relay)
 
     private func handlePermissionRequest(_ request: PermissionRequest) {
+        // Same request re-sent → ignore; another one still open → queue it (it used to silently
+        // replace the open one, which then never got an answer and Claude Code waited forever)
+        if pendingPermission?.id == request.id || permissionQueue.contains(where: { $0.id == request.id }) { return }
+        if pendingPermission != nil {
+            guard permissionQueue.count < maxQueuedPermissions else {
+                // Flood protection: deny the extra request instead of queueing it
+                Self.logPermissionDecision(request, decision: "queue full (deny)")
+                Task { await sendPermissionDecision(request, allow: false) }
+                return
+            }
+            permissionQueue.append(request)
+            return
+        }
+        present(request)
+    }
+
+    /// Read the request out on the glasses. The answer window starts when the read-back ends
+    /// (see `onSpeechFinished`); until then only the safety cap runs.
+    private func present(_ request: PermissionRequest, after lead: String? = nil) {
         // Setting a new request cancels the timer of a previous one (didSet), so arm the new timer afterwards
         pendingPermission = request
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        // Hands-free: read back the concrete action, then only the code word approves
-        speak(Self.permissionPrompt(for: request), audioPath: nil)
-        // No answer within 20 s → deny automatically
-        let timeout = permissionAnswerTimeout
-        // A re-sent request with the SAME id does not trigger didSet's cancel – stop the old timer
-        // explicitly so two timers can never run for one request
+        armPermissionTimer(for: request, after: permissionSpeechCap)
+        // One utterance only (no separate "Approved." first): two back-to-back utterances could
+        // make the "finished" of the first one open the microphone while the prompt still plays.
+        let prompt = Self.permissionPrompt(for: request)
+        speak(lead.map { "\($0) Next: \(prompt)" } ?? prompt, audioPath: nil)
+    }
+
+    /// Read-back finished: listen for the answer right away (no "Hey Claude"). The deadline is set
+    /// once per request, so repeating the approval on a tap-only request does not extend it. The
+    /// timer adds the speech-pause time, so an approval begun just before the end still counts.
+    private func openAnswerWindow(for request: PermissionRequest) {
+        let window = Self.requiresTap(request) ? permissionTapTimeout : permissionAnswerTimeout
+        let deadline = permissionDeadline ?? Date().addingTimeInterval(window)
+        if permissionDeadline == nil {
+            permissionDeadline = deadline
+            armPermissionTimer(for: request, after: window + config.speechPauseThreshold + 1)
+        }
+        permissionAwaitingVoice = request.id
+        let remaining = max(1, deadline.timeIntervalSinceNow)
+        startListening(noSpeechTimeout: remaining, extraPhrases: Self.approvalPhrases)
+    }
+
+    /// Say the result of the last request – combined with the next queued request, if any
+    private func announceAndPresentNext(_ result: String) {
+        guard pendingPermission == nil else { return }
+        if permissionQueue.isEmpty {
+            speak(result, audioPath: nil)
+        } else {
+            present(permissionQueue.removeFirst(), after: result)
+        }
+    }
+
+    /// Next queued request after one was resolved by another connected app, without a spoken result
+    private func presentNextPermission() {
+        guard pendingPermission == nil, !permissionQueue.isEmpty else { return }
+        present(permissionQueue.removeFirst())
+    }
+
+    /// (Re)arm the auto-deny timer – exactly one timer per open request
+    private func armPermissionTimer(for request: PermissionRequest, after seconds: TimeInterval) {
         permissionTimer?.cancel()
+        let nanoseconds = UInt64(seconds * 1_000_000_000)
         permissionTimer = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: timeout)
+            try? await Task.sleep(nanoseconds: nanoseconds)
             guard !Task.isCancelled, let self else { return }
             await self.timeOutPermission(request)
         }
@@ -899,54 +993,107 @@ final class SessionViewModel: ObservableObject {
         guard pendingPermission?.id == request.id else { return }
         pendingPermission = nil // also cancels the auto-deny timer (didSet)
         Self.logPermissionDecision(request, decision: allow ? "approve" : "deny")
-        await sendPermissionDecision(request, allow: allow)
+        let delivered = await sendPermissionDecision(request, allow: allow)
+        announceAndPresentNext(delivered ? (allow ? "Approved." : "Denied.") : "Couldn't reach the PC. Nothing was sent.")
     }
 
-    /// Auto-deny after `permissionAnswerTimeout` without an answer
+    /// Auto-deny after the answer window without an answer
     private func timeOutPermission(_ request: PermissionRequest) async {
         guard pendingPermission?.id == request.id else { return }
         // Drop the reference first so the didSet below does not cancel this very task
         // (a cancelled task could make the network send of the denial fail)
         permissionTimer = nil
         pendingPermission = nil
+        speechManager.stopListening()
         Self.logPermissionDecision(request, decision: "timeout (deny)")
-        await sendPermissionDecision(request, allow: false)
-        speak("No answer. Denied.", audioPath: nil)
+        let delivered = await sendPermissionDecision(request, allow: false)
+        announceAndPresentNext(delivered ? "No answer. Denied." : "No answer, and the PC is unreachable.")
     }
 
-    private func sendPermissionDecision(_ request: PermissionRequest, allow: Bool) async {
+    /// - Returns: false if the decision could not be sent (the user is told, not "Approved.")
+    @discardableResult
+    private func sendPermissionDecision(_ request: PermissionRequest, allow: Bool) async -> Bool {
         do {
             try await bridge.sendPermission(requestId: request.id, allow: allow)
             transcript.append(TranscriptMessage(role: .system, text: allow ? "✅ \(request.toolName) allowed" : "⛔ \(request.toolName) denied"))
+            return true
         } catch {
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
     /// Spoken approval prompt: tool name + the details the request already carries, then the code word
     static func permissionPrompt(for request: PermissionRequest) -> String {
         let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))
-        var prompt = "Claude wants to use \(request.toolName)"
-        let description = request.description.trimmingCharacters(in: trimSet)
-        if !description.isEmpty { prompt += ": \(description)" }
+        var prompt = "Claude wants to \(spokenAction(for: request.toolName))"
+        // The actual command/input comes FIRST – Claude's own description could be misleading
         let preview = request.inputPreview.trimmingCharacters(in: .whitespacesAndNewlines)
         if !preview.isEmpty {
-            // Keep the read-back short enough to listen to; the full preview is on the card
-            let maxSpokenPreview = 160
-            let spoken = preview.count > maxSpokenPreview ? String(preview.prefix(maxSpokenPreview)) + "…" : preview
-            prompt += ". Details: \(spoken)"
+            let head = 160, tail = 80
+            if preview.count > head + tail {
+                // Never cut silently: a harmless start could hide a dangerous end
+                prompt += ". Command: \(preview.prefix(head)) … and it ends with: \(preview.suffix(tail))"
+            } else {
+                prompt += ". Command: \(preview)"
+            }
         }
-        return prompt + ". Say greenlight to approve."
+        let description = request.description.trimmingCharacters(in: trimSet)
+        if !description.isEmpty { prompt += ". Claude describes it as: \(description)" }
+        if requiresTap(request) { return prompt + ". This one needs a tap on your phone." }
+        return prompt + ". To approve, say: Claudia, run it."
     }
 
-    /// Approves ONLY if the whole utterance is the code word "greenlight"
-    /// (also "green light", since speech recognition may split it). Case and punctuation are ignored.
-    /// Anything else – including sentences that merely contain the word – counts as deny.
-    static func isGreenlight(_ text: String) -> Bool {
+    /// Tool name as something you can listen to ("Bash" → "run a shell command")
+    static func spokenAction(for toolName: String) -> String {
+        let known: [String: String] = [
+            "Bash": "run a shell command",
+            "PowerShell": "run a PowerShell command",
+            "WebFetch": "open a web page",
+            "Write": "write a file",
+            "Edit": "edit a file",
+            "mcp__raybanclaude__remember": "save something to its memory",
+            "mcp__raybanclaude__forget": "remove something from its memory",
+        ]
+        if let action = known[toolName] { return action }
+        // mcp__claude_ai_Google_Calendar__create_event → "use Google Calendar: create event"
+        let parts = toolName.components(separatedBy: "__")
+        if parts.count == 3, parts[0] == "mcp" {
+            let server = parts[1].replacingOccurrences(of: "claude_ai_", with: "").replacingOccurrences(of: "_", with: " ")
+            let tool = parts[2].replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+            return "use \(server): \(tool)"
+        }
+        return "use \(toolName)"
+    }
+
+    /// Your rule: sending messages still needs a tap on the iPhone, never voice alone.
+    /// Calendar events count too (attendees get invitation emails), as do public links and uploads.
+    /// (Deleting, payments, passwords and system changes are denied outright on the PC.)
+    static func requiresTap(_ request: PermissionRequest) -> Bool {
+        let name = request.toolName.lowercased()
+        // Words in tool names that send something to other people or publish it
+        let sendingWords = ["send", "reply", "forward", "share", "publish", "post", "call", "message",
+                            "event", "invite", "download_link", "file_request", "upload", "import", "export", "go-to-page"]
+        guard name.hasPrefix("mcp__") else { return false }
+        let toolPart = name.components(separatedBy: "__").last ?? name
+        return sendingWords.contains { toolPart.contains($0) }
+    }
+
+    /// How speech recognition may spell "Claudia" (it sometimes hears "Claude", "Cloudia" or "Claudi")
+    private static let approvalNames: Set<String> = ["claudia", "cloudia", "clodia", "klaudia", "claudya", "claudi", "claude"]
+    /// What follows the name: "run it" or "go ahead"
+    private static let approvalActions: [[String]] = [["run", "it"], ["go", "ahead"]]
+
+    /// Approves ONLY if the whole utterance is "Claudia, run it" or "Claudia, go ahead".
+    /// Case and punctuation are ignored. Without the name, or with anything extra
+    /// ("Claudia, don't run it", "go ahead" alone), it counts as deny – the microphone also hears
+    /// other people, and "go ahead" on its own is far too common to approve anything.
+    static func isApproval(_ text: String) -> Bool {
         let words = text.lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
-        return words == ["greenlight"] || words == ["green", "light"]
+        guard let name = words.first, approvalNames.contains(name) else { return false }
+        return approvalActions.contains(Array(words.dropFirst()))
     }
 
     /// Simple decision log with an ISO timestamp (a fuller audit log comes later)
@@ -955,7 +1102,7 @@ final class SessionViewModel: ObservableObject {
         print("[Approval] \(timestamp) \(decision): \(request.toolName) (request \(request.id))")
     }
 
-    // The yes/no word lists below are NOT used for tool approvals anymore (those need "greenlight").
+    // The yes/no word lists below are NOT used for tool approvals anymore (those need "Claudia, run it").
     // They are still used for the single-option phone action confirmation (call/message/navigation).
     private static let yesWords = ["ja", "jawohl", "jo", "erlauben", "erlaube", "okay", "ok", "klar", "mach", "yes", "gerne", "anrufen", "senden", "los", "yeah", "yep", "sure", "allow", "approve", "go", "call", "send", "please", "sí", "si", "dale", "claro", "listo", "permitir", "permito", "aprobar", "llamar", "enviar", "manda", "mandá", "vale", "adelante", "bueno"]
     private static let noWords = ["nein", "nö", "ne", "nicht", "ablehnen", "lehne", "stopp", "stop", "no", "abbrechen", "nope", "deny", "reject", "cancel", "never", "nop", "nunca", "cancelar", "cancela", "cancelá", "rechazar", "rechaza", "detente", "basta"]

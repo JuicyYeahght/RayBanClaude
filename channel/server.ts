@@ -17,7 +17,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { CallToolResult, Notification } from '@modelcontextprotocol/sdk/types.js'
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync,
+  appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync,
 } from 'fs'
 import { platform } from 'os'
 import { basename, extname, join } from 'path'
@@ -44,6 +44,8 @@ const INBOX_DIR = join(STATE_DIR, 'inbox')    // Images from the phone/glasses
 const OUTBOX_DIR = join(STATE_DIR, 'outbox')  // TTS audio and attachments from Claude
 const ENV_FILE = join(STATE_DIR, '.env')
 const TOKEN_FILE = join(STATE_DIR, '.channel-token')
+/** CLAUDIA: every approval decision, one JSON line each, with an ISO timestamp (append-only) */
+const APPROVALS_LOG = join(STATE_DIR, 'approvals.log')
 const PLATFORM = platform()
 const IS_WINDOWS = PLATFORM === 'win32'
 const IS_MAC = PLATFORM === 'darwin'
@@ -246,6 +248,10 @@ const clients = new Set<Socket>()
 const activityLog: ActivityEntry[] = []
 const pendingCaptures = new Map<string, number>()     // request_id → timestamp
 const pendingPermissions = new Map<string, number>()  // request_id → timestamp
+const permissionTools = new Map<string, string>()     // request_id → tool name (for the approvals log)
+/** Open approval requests as sent to the app – re-sent when an app (re)connects, so a dropped
+ *  connection can't leave Claude Code waiting on a prompt nobody sees. */
+const permissionPayloads = new Map<string, WireOut>()
 /** Pending phone actions: id → function that hands the app's result to the tool */
 const pendingActions = new Map<string, (result: string) => void>()
 const session = { seq: 0, lastMode: '' }
@@ -305,6 +311,16 @@ function expireOld(map: Map<string, number>, ttlMs: number): void {
 setInterval(() => {
   expireOld(pendingCaptures, C.CAPTURE_TTL_MS)
   expireOld(pendingPermissions, C.CAPTURE_TTL_MS)
+  permissionTools.forEach((_tool, id) => {
+    if (!pendingPermissions.has(id)) {
+      // Expired without an answer → tell Claude Code "deny" instead of leaving it waiting
+      void mcp.notification({ method: PERMISSION_VERDICT_METHOD, params: { request_id: id, behavior: 'deny' } })
+      broadcast({ type: 'permission_resolved', request_id: id, behavior: 'deny' })
+      logApproval(id, 'expired')
+      permissionTools.delete(id)
+      permissionPayloads.delete(id)
+    }
+  })
 }, C.MS_PER_MINUTE).unref()
 
 // ── Cleaning up old files ────────────────────────────────────────────────
@@ -578,6 +594,16 @@ function isVerdict(raw: unknown): raw is Verdict {
   return VERDICTS.some(v => v === raw)
 }
 
+/** Append one decision to approvals.log. Logging must never break the relay itself. */
+function logApproval(requestId: string, event: 'requested' | Verdict | 'expired'): void {
+  const line = JSON.stringify({ ts: new Date().toISOString(), request_id: requestId, tool: permissionTools.get(requestId) ?? '', event })
+  try {
+    appendFileSync(APPROVALS_LOG, `${line}\n`, { mode: C.PRIVATE_FILE_MODE })
+  } catch (e) {
+    log(`Warning: could not write approvals.log (${errorText(e)})`)
+  }
+}
+
 mcp.fallbackNotificationHandler = async (n: Notification): Promise<void> => {
   if (n.method !== PERMISSION_REQUEST_METHOD) return
   const p = n.params ?? {}
@@ -588,13 +614,17 @@ mcp.fallbackNotificationHandler = async (n: Notification): Promise<void> => {
   }
   pendingPermissions.set(requestId, Date.now())
   const toolName = cleanText(p.tool_name, MAX_TOOL_NAME_CHARS)
-  const sent = broadcast({
+  permissionTools.set(requestId, toolName)
+  logApproval(requestId, 'requested')
+  const payload: WireOut = {
     type: 'permission_request',
     request_id: requestId,
     tool_name: toolName,
     description: cleanText(p.description, MAX_PERMISSION_FIELD_CHARS),
     input_preview: cleanText(p.input_preview, MAX_PERMISSION_FIELD_CHARS),
-  })
+  }
+  permissionPayloads.set(requestId, payload)
+  const sent = broadcast(payload)
   logActivity({ direction: 'out', source: 'permission', text: `🔐 ${toolName} is waiting for approval (${requestId})` })
   log(`🔐 Permission ${requestId} for ${toolName} forwarded to ${sent} app(s)`)
 }
@@ -614,6 +644,9 @@ function resolvePermission(rawId: unknown, rawVerdict: unknown): void {
   const requestId = typeof rawId === 'string' ? rawId.trim().toLowerCase() : ''
   if (!pendingPermissions.has(requestId) || !isVerdict(rawVerdict)) throw new HttpError(C.HTTP_BAD_REQUEST, 'Unknown or expired permission request')
   pendingPermissions.delete(requestId)
+  logApproval(requestId, rawVerdict)
+  permissionTools.delete(requestId)
+  permissionPayloads.delete(requestId)
   void mcp.notification({ method: PERMISSION_VERDICT_METHOD, params: { request_id: requestId, behavior: rawVerdict } })
   broadcast({ type: 'permission_resolved', request_id: requestId, behavior: rawVerdict })
   logActivity({ direction: 'in', source: 'permission', text: `${rawVerdict === 'allow' ? '✅ allowed' : '⛔ denied'} (${requestId})` })
@@ -1009,6 +1042,8 @@ function serveOn(hostname: string): BunServer<WsData> | undefined {
           clients.add(ws)
           log(`📱 App connected (${clients.size} active)`)
           ws.send(JSON.stringify({ type: 'status', status: 'connected', version: C.VERSION, tts: !!tts.key } satisfies WireOut))
+          // Approvals still waiting → hand them to the (re)connected app (it ignores duplicates)
+          permissionPayloads.forEach(m => ws.send(JSON.stringify(m)))
         },
         close(ws) {
           clients.delete(ws)
